@@ -22,7 +22,7 @@ interface BrailleDotCanvasProps {
     ArtConfig,
     'background' | 'dotPrimary' | 'dotSecondary' | 'dotShape' | 'dotScale' | 'depth3d' | 'waveSpeed' | 'playing' | 'touchRadius' | 'touchStrength'
   > &
-    Partial<Pick<ArtConfig, 'contrast' | 'invert' | 'mirrorSide' | 'mirrorOpacity'>>;
+    Partial<Pick<ArtConfig, 'contrast' | 'invert' | 'mirrorSide' | 'mirrorOpacity' | 'touchMode' | 'touchReaction'>>;
   interactive?: boolean;
   maxDots?: number;
   replayKey?: number;
@@ -146,7 +146,16 @@ export function BrailleDotCanvas({
       let keepRunning = false;
       if (state) {
         if (animAmp > 0 || state.disturbed || p.touching || p.waves.length > 0 || dirtyRef.current) {
-          keepRunning = stepBrailleDots(state, p, dt, animAmp, touchR, touchForce);
+          keepRunning = stepBrailleDots(
+            state,
+            p,
+            dt,
+            animAmp,
+            touchR,
+            touchForce,
+            cfg.touchMode ?? 'repel',
+            cfg.touchReaction ?? 'wave'
+          );
           const { width, height } = dimsRef.current;
           if (width > 0 && height > 0) {
             renderBrailleDots(ctx, state, cfg, width, height);
@@ -223,11 +232,18 @@ export function BrailleDotCanvas({
     if (!interactive || !stateRef.current) return;
     const pt = toLogical(e);
     const p = pointerRef.current;
+    const reaction = configRef.current.touchReaction ?? 'wave';
     p.touching = true;
     p.x = pt.x;
     p.y = pt.y;
-    if (p.waves.length >= BRAILLE_MAX_WAVES) p.waves.shift();
-    p.waves.push({ x: pt.x, y: pt.y, power: 0.9, radius: 0 });
+    if (reaction === 'ripple') {
+      while (p.waves.length > BRAILLE_MAX_WAVES - 2) p.waves.shift();
+      p.waves.push({ x: pt.x, y: pt.y, power: 0.92, radius: 0 });
+      p.waves.push({ x: pt.x, y: pt.y, power: 0.62, radius: -110 });
+    } else {
+      if (p.waves.length >= BRAILLE_MAX_WAVES) p.waves.shift();
+      p.waves.push({ x: pt.x, y: pt.y, power: reaction === 'pulse' ? 0.78 : 0.9, radius: 0 });
+    }
     stateRef.current.disturbed = true;
     dirtyRef.current = true;
     wakeRef.current();
@@ -260,6 +276,8 @@ export function BrailleDotCanvas({
       data-dot-shape={config.dotShape}
       data-invert={config.invert ? 'true' : 'false'}
       data-mirror={config.mirrorSide ?? 'off'}
+      data-touch-mode={config.touchMode ?? 'repel'}
+      data-touch-reaction={config.touchReaction ?? 'wave'}
       className={`relative overflow-hidden select-none ${className}`}
       style={{ backgroundColor: effectiveColors.background }}
     >

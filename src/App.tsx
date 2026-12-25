@@ -673,7 +673,7 @@ export default function App() {
                   </span>
                 </div>
                 <span className="hidden sm:inline shrink-0">
-                  Tap for wave · Drag for heat shift
+                  Tap for {config.touchReaction} · Drag to {config.touchMode}
                 </span>
               </div>
             </main>

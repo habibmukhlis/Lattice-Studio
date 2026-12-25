@@ -8,7 +8,14 @@ import {
   generateBrailleSvgFiles,
   generateBrailleXmlFiles,
 } from './brailleExporters';
-import { generateBrailleDartFiles, generateDartFiles } from './dartExporters';
+import { generateBrailleDartFiles } from './dartExporters';
+import {
+  generateParityComposeFiles,
+  generateParityDartFiles,
+  generateParityHtmlFiles,
+  generateParityReactFiles,
+  generateParityXmlFiles,
+} from './parityExporters';
 
 function hexToKotlinColor(hex: string): string {
   const clean = hex.replace('#', '').toUpperCase().padEnd(6, '0').slice(0, 6);
@@ -1373,23 +1380,23 @@ export function generateExportFiles(
     case 'compose':
       return activeBraille
         ? generateBrailleComposeFiles(config, activeBraille)
-        : generateComposeFiles(config);
+        : generateParityComposeFiles(config, customField);
     case 'xml':
       return activeBraille
         ? generateBrailleXmlFiles(config, activeBraille)
-        : generateXmlFiles(config);
+        : generateParityXmlFiles(config, customField);
     case 'html':
       return activeBraille
         ? generateBrailleHtmlFiles(config, activeBraille)
-        : generateHtmlFiles(config);
+        : generateParityHtmlFiles(config, customField);
     case 'react':
       return activeBraille
         ? generateBrailleReactFiles(config, activeBraille)
-        : generateReactFiles(config);
+        : generateParityReactFiles(config, customField);
     case 'dart':
       return activeBraille
         ? generateBrailleDartFiles(config, activeBraille)
-        : generateDartFiles(config);
+        : generateParityDartFiles(config, customField);
     case 'svg':
       return activeBraille
         ? generateBrailleSvgFiles(config, activeBraille)

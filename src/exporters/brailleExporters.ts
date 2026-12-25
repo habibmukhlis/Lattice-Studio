@@ -10,6 +10,108 @@ import {
 } from '../engine/brailleDotEngine';
 import { getMirrorLayout, mixHexRgb, resolveEffectiveColors } from '../engine/particles';
 import { ArtConfig, ExportFile } from '../engine/types';
+import { getExportMaxParticles } from './exportHelpers';
+
+function kotlinComposeDrawShapeFn(): string {
+  return `private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBrailleDot(
+    shape: String,
+    cx: Float,
+    cy: Float,
+    d: Float,
+    tint: Color,
+    alpha: Float
+) {
+    val r = d * 0.5f
+    when (shape) {
+        "circle" -> drawCircle(color = tint, radius = r, center = Offset(cx, cy), alpha = alpha)
+        "diamond" -> {
+            val k = r * 1.18f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, cy - k); lineTo(cx + k, cy); lineTo(cx, cy + k); lineTo(cx - k, cy); close()
+            }
+            drawPath(path, color = tint, alpha = alpha)
+        }
+        "triangle" -> {
+            val k = r * 1.24f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, cy - k); lineTo(cx + k * 0.92f, cy + k * 0.72f); lineTo(cx - k * 0.92f, cy + k * 0.72f); close()
+            }
+            drawPath(path, color = tint, alpha = alpha)
+        }
+        "ring" -> drawCircle(
+            color = tint,
+            radius = max(0.8f, r * 1.05f),
+            center = Offset(cx, cy),
+            alpha = alpha,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = max(0.75f, r * 0.38f))
+        )
+        "cross" -> {
+            val a = r * 1.18f
+            val sw = max(0.75f, r * 0.38f)
+            drawLine(tint, Offset(cx - a, cy), Offset(cx + a, cy), strokeWidth = sw, alpha = alpha)
+            drawLine(tint, Offset(cx, cy - a), Offset(cx, cy + a), strokeWidth = sw, alpha = alpha)
+        }
+        "line" -> {
+            val l = r * 1.45f
+            drawLine(tint, Offset(cx - l * 0.7f, cy + l * 0.7f), Offset(cx + l * 0.7f, cy - l * 0.7f), strokeWidth = max(0.8f, r * 0.44f), alpha = alpha)
+        }
+        "star" -> {
+            val o = r * 1.28f; val inn = r * 0.42f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, cy - o); lineTo(cx + inn * 0.75f, cy - inn * 0.75f); lineTo(cx + o, cy)
+                lineTo(cx + inn * 0.75f, cy + inn * 0.75f); lineTo(cx, cy + o); lineTo(cx - inn * 0.75f, cy + inn * 0.75f)
+                lineTo(cx - o, cy); lineTo(cx - inn * 0.75f, cy - inn * 0.75f); close()
+            }
+            drawPath(path, color = tint, alpha = alpha)
+        }
+        else -> drawRect(color = tint, topLeft = Offset(cx - d * 0.5f, cy - d * 0.5f), size = Size(d, d), alpha = alpha)
+    }
+}`;
+}
+
+function jsDrawShapeFn(typed: boolean): string {
+  const num = typed ? ': number' : '';
+  const ctxT = typed ? ': CanvasRenderingContext2D' : '';
+  const str = typed ? ': string' : '';
+  return `function drawBrailleDot(ctx${ctxT}, shape${str}, cx${num}, cy${num}, d${num}) {
+  const r = d * 0.5;
+  switch (shape) {
+    case 'circle':
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); break;
+    case 'diamond': {
+      const k = r * 1.18;
+      ctx.beginPath(); ctx.moveTo(cx, cy - k); ctx.lineTo(cx + k, cy); ctx.lineTo(cx, cy + k); ctx.lineTo(cx - k, cy); ctx.closePath(); ctx.fill(); break;
+    }
+    case 'triangle': {
+      const k = r * 1.24;
+      ctx.beginPath(); ctx.moveTo(cx, cy - k); ctx.lineTo(cx + k * 0.92, cy + k * 0.72); ctx.lineTo(cx - k * 0.92, cy + k * 0.72); ctx.closePath(); ctx.fill(); break;
+    }
+    case 'ring':
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(0.8, r * 1.05), 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(0.75, r * 0.38); ctx.stroke(); break;
+    case 'cross': {
+      const a = r * 1.18;
+      ctx.lineWidth = Math.max(0.75, r * 0.38);
+      ctx.beginPath(); ctx.moveTo(cx - a, cy); ctx.lineTo(cx + a, cy); ctx.moveTo(cx, cy - a); ctx.lineTo(cx, cy + a); ctx.stroke(); break;
+    }
+    case 'line': {
+      const l = r * 1.45;
+      ctx.lineWidth = Math.max(0.8, r * 0.44);
+      ctx.beginPath(); ctx.moveTo(cx - l * 0.7, cy + l * 0.7); ctx.lineTo(cx + l * 0.7, cy - l * 0.7); ctx.stroke(); break;
+    }
+    case 'star': {
+      const o = r * 1.28, inn = r * 0.42;
+      ctx.beginPath(); ctx.moveTo(cx, cy - o); ctx.lineTo(cx + inn * 0.75, cy - inn * 0.75);
+      ctx.lineTo(cx + o, cy); ctx.lineTo(cx + inn * 0.75, cy + inn * 0.75);
+      ctx.lineTo(cx, cy + o); ctx.lineTo(cx - inn * 0.75, cy + inn * 0.75);
+      ctx.lineTo(cx - o, cy); ctx.lineTo(cx - inn * 0.75, cy - inn * 0.75);
+      ctx.closePath(); ctx.fill(); break;
+    }
+    default:
+      ctx.fillRect(cx - r, cy - r, d, d); break;
+  }
+}`;
+}
 
 function toPascalFromSlug(id: string): string {
   return id
@@ -332,6 +434,7 @@ export function generateBrailleComposeFiles(
   const primary = hexToKotlinColor(colors.dotPrimary);
   const secondary = hexToKotlinColor(colors.dotSecondary);
   const safeArt = escapeKotlinRawString(braille.text);
+  const maxParticles = getExportMaxParticles(config);
 
   const code = `package com.latticestudio.braille
 
@@ -352,20 +455,37 @@ import kotlin.random.Random
 
 /**
  * Interactive Braille Dot Artwork (${spec.label}) for Jetpack Compose.
- * Matches DotShape.fromBraille() + Hilbert sorting + DotMesh square dots + heat-shift touch waves.
+ * Matches DotShape.fromBraille() + Hilbert/staggered intro + mirror reflection + heat-shift waves.
  * Scene animation: ${spec.animationName}
  */
 @Composable
 fun ${name}BrailleCanvas(
     modifier: Modifier = Modifier,
     dotShape: String = "${config.dotShape}",
+    dotScale: Float = ${config.dotScale.toFixed(2)}f,
+    densityScale: Float = ${config.density.toFixed(2)}f,
+    contrast: Float = ${config.contrast.toFixed(2)}f,
+    invert: Boolean = ${config.invert ? 'true' : 'false'},
+    mirrorSide: String = "${config.mirrorSide}",
+    mirrorOpacity: Float = ${config.mirrorOpacity.toFixed(2)}f,
+    depth3d: Float = ${config.depth3d.toFixed(2)}f,
+    tilt3d: Boolean = ${config.tilt3d ? 'true' : 'false'},
+    dispersal: Float = ${config.dispersal.toFixed(2)}f,
+    touchRadius: Float = ${config.touchRadius.toFixed(1)}f,
+    touchStrength: Float = ${config.touchStrength.toFixed(2)}f,
+    touchMode: String = "${config.touchMode}",
+    touchReaction: String = "${config.touchReaction}",
+    springStiffness: Float = ${config.springStiffness.toFixed(3)}f,
+    waveSpeed: Float = ${config.waveSpeed.toFixed(2)}f,
+    maxParticles: Int = ${maxParticles},
+    seed: Int = ${config.seed},
     backgroundColor: Color = ${bg},
     dotPrimary: Color = ${primary},
     dotSecondary: Color = ${secondary},
     animationAmount: Int = ${Math.round(config.waveSpeed * 50)}, // 0 = still, 1..100 = ambient motion
     playing: Boolean = ${config.playing}
 ) {
-    val shape = remember { BrailleShape.fromBraille(${name.toUpperCase()}_BRAILLE_TXT) }
+    val shape = remember(maxParticles) { BrailleShape.fromBraille(${name.toUpperCase()}_BRAILLE_TXT, maxParticles) }
     val count = shape.count
     val cell = remember(shape) { min(336f / max(1f, shape.width), 404f / max(1f, shape.height)).coerceAtMost(${spec.cell.toFixed(2)}f) }
     val left = remember(shape, cell) { (${BRAILLE_CANVAS_W}f - shape.width * cell) * 0.5f }
@@ -380,63 +500,99 @@ fun ${name}BrailleCanvas(
     val heat = remember(count) { FloatArray(count) }
     val alpha = remember(count) { FloatArray(count) { 1f } }
     val tone = remember(count) { FloatArray(count) }
-    val quirk = remember(count) { val r = Random(7); FloatArray(count) { r.nextFloat() } }
+    val wait = remember(count) { FloatArray(count) }
+    val shown = remember(count) { FloatArray(count) }
+    val quirk = remember(count, seed) { val r = Random(seed); FloatArray(count) { r.nextFloat() } }
+    val scatterX = remember(count, seed) { val r = Random(seed + 17); FloatArray(count) { (r.nextFloat() * 2f - 1f) * 32f } }
+    val scatterY = remember(count, seed) { val r = Random(seed + 31); FloatArray(count) { (r.nextFloat() * 2f - 1f) * 32f } }
     val waves = remember { mutableStateListOf<DotWave>() }
 
     var touching by remember { mutableStateOf(false) }
     var touchPos by remember { mutableStateOf(Offset.Zero) }
+    var tiltX by remember { mutableFloatStateOf(0f) }
+    var tiltY by remember { mutableFloatStateOf(0f) }
     var elapsed by remember { mutableFloatStateOf(0f) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(shape, animationAmount, playing) {
+    LaunchedEffect(shape, animationAmount, waveSpeed, playing, dispersal, touchRadius, touchStrength, touchMode, touchReaction, springStiffness, depth3d, tilt3d, seed) {
         poseDots(0f, shape, baseX, baseY, alpha, tone, cell, left, top)
+        for (i in 0 until count) {
+            val dNorm = hypot(baseX[i] - ${BRAILLE_CANVAS_W * 0.5}f, baseY[i] - ${BRAILLE_CANVAS_H * 0.5}f) / 220f
+            wait[i] = dNorm * 0.28f + quirk[i] * 0.16f
+            shown[i] = 0f
+            offY[i] = 16f * (0.4f + quirk[i] * 0.6f)
+        }
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->
                 if (lastNanos == 0L) lastNanos = nanos
                 val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
                 lastNanos = nanos
-                val amp = if (playing) (animationAmount / 100f).coerceIn(0f, 1f) else 0f
+                val speedFactor = if (animationAmount > 0) (animationAmount / 100f).coerceIn(0f, 1f) else (waveSpeed * 0.5f).coerceIn(0f, 1f)
+                val amp = if (playing) speedFactor else 0f
                 val rate = if (amp > 0f) 0.35f + amp * 1.15f else 0f
                 if (amp > 0f) {
                     elapsed += dt * rate
                     poseDots(elapsed, shape, baseX, baseY, alpha, tone, cell, left, top)
                 }
 
-                // 2-substep DotArtView spring physics + heat shift + expanding Wave rings
+                // Smooth 3D tilt response
+                val tTargetX = if (tilt3d && touching) ((touchPos.x / ${BRAILLE_CANVAS_W}f) * 2f - 1f) * 0.34f * depth3d else 0f
+                val tTargetY = if (tilt3d && touching) ((touchPos.y / ${BRAILLE_CANVAS_H}f) * 2f - 1f) * 0.34f * depth3d else 0f
+                tiltX += (tTargetX - tiltX) * min(1f, dt * 6f)
+                tiltY += (tTargetY - tiltY) * min(1f, dt * 6f)
+
                 val subDt = dt * 0.5f
                 val cooling = exp(-2.6f * subDt)
+                val touchR = (touchRadius * 0.58f).coerceIn(32f, 140f)
+                val stiffScale = (springStiffness / 0.14f).coerceIn(0.4f, 2.4f)
+                val modeSign = if (touchMode == "attract") -0.75f else 1f
                 repeat(2) {
                     waves.indices.reversed().forEach { w ->
                         waves[w].radius += 620f * subDt
                         if (waves[w].radius > 540f) waves.removeAt(w)
                     }
                     for (i in 0 until count) {
+                        if (wait[i] > 0f) wait[i] = max(0f, wait[i] - subDt)
+                        else shown[i] = min(1f, shown[i] + subDt * 3.2f)
                         heat[i] *= cooling
-                        val pull = 7.5f + 4.2f * quirk[i]
-                        var fx = -offX[i] * pull * pull - vx[i] * 1.4f * pull
-                        var fy = -offY[i] * pull * pull - vy[i] * 1.4f * pull
+                        val tx = scatterX[i] * dispersal
+                        val ty = scatterY[i] * dispersal
+                        val pull = (7.5f + 4.2f * quirk[i]) * stiffScale
+                        var fx = (tx - offX[i]) * pull * pull - vx[i] * 1.4f * pull
+                        var fy = (ty - offY[i]) * pull * pull - vy[i] * 1.4f * pull
                         if (touching) {
                             val dx = baseX[i] + offX[i] - touchPos.x
                             val dy = baseY[i] + offY[i] - touchPos.y
                             val dist = hypot(dx, dy)
-                            if (dist < 62f && dist > 0.1f) {
-                                val near = 1f - dist / 62f
-                                fx += dx / dist * near * 6500f
-                                fy += dy / dist * near * 6500f
+                            if (dist < touchR && dist > 0.1f) {
+                                val near = 1f - dist / touchR
+                                val swirl = if (touchMode == "scatter") (quirk[i] - 0.5f) * 2.2f else 0f
+                                val push = near * 6500f * touchStrength * modeSign
+                                fx += (dx / dist - (dy / dist) * swirl * 0.45f) * push
+                                fy += (dy / dist + (dx / dist) * swirl * 0.45f) * push
                                 heat[i] = max(heat[i], near * 1.4f)
                             }
                         }
+                        val wBand = if (touchReaction == "ripple") 62f else if (touchReaction == "pulse") 76f else 36f
+                        val wForce = if (touchReaction == "pulse") 2100f else if (touchReaction == "ripple") 2800f else if (touchReaction == "scatter") 3600f else 3200f
                         for (wave in waves) {
+                            if (wave.radius < 0f) continue
                             val dx = baseX[i] + offX[i] - wave.x
                             val dy = baseY[i] + offY[i] - wave.y
                             val dist = hypot(dx, dy)
-                            val off = abs(dist - wave.radius)
-                            if (off < 36f && dist > 0.1f) {
-                                val near = (1f - off / 36f) * wave.power
-                                fx += dx / dist * near * 3200f
-                                fy += dy / dist * near * 3200f
-                                heat[i] = max(heat[i], near * 0.8f)
+                            val delta = dist - wave.radius
+                            val off = abs(delta)
+                            if (off < wBand && dist > 0.1f) {
+                                val near = (1f - off / wBand) * wave.power
+                                val mod = when (touchReaction) {
+                                    "ripple" -> sin((delta / wBand) * PI.toFloat() * 2.5f)
+                                    "scatter" -> 0.55f + quirk[i] * 0.9f
+                                    else -> 1f
+                                }
+                                fx += dx / dist * near * mod * wForce * touchStrength
+                                fy += dy / dist * near * mod * wForce * touchStrength
+                                heat[i] = max(heat[i], near * if (touchReaction == "pulse") 1.2f else 0.85f)
                             }
                         }
                         vx[i] += fx * subDt; vy[i] += fy * subDt
@@ -452,30 +608,48 @@ fun ${name}BrailleCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(backgroundColor)
-            .pointerInput(Unit) {
+            .pointerInput(mirrorSide) {
                 detectTapGestures { pos ->
-                    val s = min(size.width / ${BRAILLE_CANVAS_W}f, size.height / ${BRAILLE_CANVAS_H}f)
-                    val ox = (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-                    val oy = (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
+                    val isV = mirrorSide == "left" || mirrorSide == "right"
+                    val isH = mirrorSide == "top" || mirrorSide == "bottom"
+                    val bw = if (isV) size.width * 0.56f else size.width.toFloat()
+                    val bh = if (isH) size.height * 0.62f else size.height.toFloat()
+                    val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+                    val ox = when (mirrorSide) { "right" -> 0f; "left" -> size.width - ${BRAILLE_CANVAS_W}f * s; else -> (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+                    val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> size.height - ${BRAILLE_CANVAS_H}f * s; else -> (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
                     val lx = (pos.x - ox) / s; val ly = (pos.y - oy) / s
-                    if (waves.size >= 4) waves.removeAt(0)
-                    waves += DotWave(lx, ly, 0.9f)
+                    if (touchReaction == "ripple") {
+                        while (waves.size > 2) waves.removeAt(0)
+                        waves += DotWave(lx, ly, 0.92f, 0f)
+                        waves += DotWave(lx, ly, 0.62f, -110f)
+                    } else {
+                        if (waves.size >= 4) waves.removeAt(0)
+                        waves += DotWave(lx, ly, 0.9f)
+                    }
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(mirrorSide) {
                 detectDragGestures(
                     onDragStart = { pos ->
                         touching = true
-                        val s = min(size.width / ${BRAILLE_CANVAS_W}f, size.height / ${BRAILLE_CANVAS_H}f)
-                        val ox = (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-                        val oy = (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
+                        val isV = mirrorSide == "left" || mirrorSide == "right"
+                        val isH = mirrorSide == "top" || mirrorSide == "bottom"
+                        val bw = if (isV) size.width * 0.56f else size.width.toFloat()
+                        val bh = if (isH) size.height * 0.62f else size.height.toFloat()
+                        val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+                        val ox = when (mirrorSide) { "right" -> 0f; "left" -> size.width - ${BRAILLE_CANVAS_W}f * s; else -> (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+                        val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> size.height - ${BRAILLE_CANVAS_H}f * s; else -> (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
                         touchPos = Offset((pos.x - ox) / s, (pos.y - oy) / s)
                     },
                     onDrag = { change, _ ->
                         change.consume()
-                        val s = min(size.width / ${BRAILLE_CANVAS_W}f, size.height / ${BRAILLE_CANVAS_H}f)
-                        val ox = (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-                        val oy = (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
+                        val isV = mirrorSide == "left" || mirrorSide == "right"
+                        val isH = mirrorSide == "top" || mirrorSide == "bottom"
+                        val bw = if (isV) size.width * 0.56f else size.width.toFloat()
+                        val bh = if (isH) size.height * 0.62f else size.height.toFloat()
+                        val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+                        val ox = when (mirrorSide) { "right" -> 0f; "left" -> size.width - ${BRAILLE_CANVAS_W}f * s; else -> (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+                        val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> size.height - ${BRAILLE_CANVAS_H}f * s; else -> (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
                         touchPos = Offset((change.position.x - ox) / s, (change.position.y - oy) / s)
                     },
                     onDragEnd = { touching = false },
@@ -484,26 +658,48 @@ fun ${name}BrailleCanvas(
             }
     ) {
         val _tick = frameTick
-        val s = min(size.width / ${BRAILLE_CANVAS_W}f, size.height / ${BRAILLE_CANVAS_H}f)
-        val ox = (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-        val oy = (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
-        val dotSize = max(1.1f, cell * 0.78f * s)
+        val isV = mirrorSide == "left" || mirrorSide == "right"
+        val isH = mirrorSide == "top" || mirrorSide == "bottom"
+        val bw = if (isV) size.width * 0.56f else size.width
+        val bh = if (isH) size.height * 0.62f else size.height
+        val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+        val ox = when (mirrorSide) { "right" -> 0f; "left" -> size.width - ${BRAILLE_CANVAS_W}f * s; else -> (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+        val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> size.height - ${BRAILLE_CANVAS_H}f * s; else -> (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
+        val densityGain = (0.7f + 0.3f * densityScale).coerceIn(0.6f, 1.45f)
+        val dotSize = max(1.05f, cell * 0.78f * s * (dotScale / 0.82f).coerceIn(0.55f, 1.6f) * (1f / densityGain.pow(0.25f)))
+        val contrastPow = 1f / contrast.coerceAtLeast(0.4f)
 
         for (i in 0 until count) {
+            val reveal = shown[i]
+            if (reveal <= 0.01f) continue
             val warmth = min(1f, heat[i])
-            val shade = (tone[i] + (1f - 2f * tone[i]) * warmth).coerceIn(0f, 1f)
+            val shadeRaw = (tone[i] + (1f - 2f * tone[i]) * warmth).coerceIn(0f, 1f)
+            val shade = shadeRaw.pow(contrastPow).coerceIn(0f, 1f)
             val tint = lerp(dotPrimary, dotSecondary, shade)
-            val cx = ox + (baseX[i] + offX[i]) * s
-            val cy = oy + (baseY[i] + offY[i]) * s
-            val d = dotSize * (1f + min(0.4f, warmth * 0.28f))
-            if (dotShape == "circle") {
-                drawCircle(color = tint, radius = d * 0.5f, center = Offset(cx, cy), alpha = alpha[i])
-            } else {
-                drawRect(color = tint, topLeft = Offset(cx - d * 0.5f, cy - d * 0.5f), size = Size(d, d), alpha = alpha[i])
+            val lx = baseX[i] + offX[i] + (baseY[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f
+            val ly = baseY[i] + offY[i] + (baseX[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f
+            val cx = ox + lx * s
+            val cy = oy + ly * s
+            val d = dotSize * (1f + min(0.4f, warmth * 0.28f)) * (0.45f + 0.55f * reveal)
+            val a = (alpha[i] * reveal).coerceIn(0f, 1f)
+            drawBrailleDot(dotShape, cx, cy, d, tint, a)
+
+            if (mirrorSide != "off") {
+                var mx = cx; var my = cy; var fade = 1f
+                when (mirrorSide) {
+                    "bottom" -> { val seam = size.height * 0.62f; val dist = max(0f, seam - cy); my = seam + 4f + dist * 0.62f; fade = (1f - dist / max(1f, bh)).coerceIn(0f, 1f) }
+                    "top" -> { val seam = size.height * 0.38f; val dist = max(0f, cy - seam); my = seam - 4f - dist * 0.62f; fade = (1f - dist / max(1f, bh)).coerceIn(0f, 1f) }
+                    "right" -> { val seam = size.width * 0.56f; val dist = max(0f, seam - cx); mx = seam + 4f + dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
+                    else -> { val seam = size.width * 0.44f; val dist = max(0f, cx - seam); mx = seam - 4f - dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
+                }
+                val ma = a * mirrorOpacity * fade * 0.85f
+                if (ma > 0.04f) drawBrailleDot(dotShape, mx, my, d * 0.92f, tint, ma)
             }
         }
     }
 }
+
+${kotlinComposeDrawShapeFn()}
 
 private class DotWave(val x: Float, val y: Float, val power: Float, var radius: Float = 0f)
 
@@ -520,7 +716,7 @@ private class BrailleShape(val xs: FloatArray, val ys: FloatArray, val width: Fl
         private val BRAILLE_X = intArrayOf(0, 0, 0, 1, 1, 1, 0, 1)
         private val BRAILLE_Y = intArrayOf(0, 1, 2, 0, 1, 2, 3, 3)
 
-        fun fromBraille(art: String): BrailleShape {
+        fun fromBraille(art: String, maxParticles: Int = ${maxParticles}): BrailleShape {
             val rx = ArrayList<Int>(); val ry = ArrayList<Int>()
             art.lines().forEachIndexed { row, line ->
                 line.forEachIndexed { col, ch ->
@@ -533,9 +729,17 @@ private class BrailleShape(val xs: FloatArray, val ys: FloatArray, val width: Fl
             }
             if (rx.isEmpty()) return BrailleShape(floatArrayOf(0f), floatArrayOf(0f), 1f, 1f)
             val left = rx.min(); val top = ry.min()
+            val stride = max(1, ceil(rx.size.toFloat() / max(100, maxParticles)).toInt())
+            val outX = ArrayList<Float>(); val outY = ArrayList<Float>()
+            var i = 0
+            while (i < rx.size) {
+                outX += (rx[i] - left).toFloat()
+                outY += (ry[i] - top).toFloat()
+                i += stride
+            }
             return BrailleShape(
-                FloatArray(rx.size) { (rx[it] - left).toFloat() },
-                FloatArray(ry.size) { (ry[it] - top).toFloat() },
+                outX.toFloatArray(),
+                outY.toFloatArray(),
                 (rx.max() - left + 1).toFloat(),
                 (ry.max() - top + 1).toFloat()
             )
@@ -563,6 +767,7 @@ export function generateBrailleXmlFiles(
   const primary = hexToXmlColor(colors.dotPrimary);
   const secondary = hexToXmlColor(colors.dotSecondary);
   const safeArt = escapeKotlinRawString(braille.text);
+  const maxParticles = getExportMaxParticles(config);
 
   const layoutXml = `<?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -578,6 +783,23 @@ export function generateBrailleXmlFiles(
         app:dotPrimaryColor="${primary}"
         app:dotSecondaryColor="${secondary}"
         app:dotShape="${config.dotShape}"
+        app:dotScale="${config.dotScale.toFixed(2)}"
+        app:dotDensity="${config.density.toFixed(2)}"
+        app:contrast="${config.contrast.toFixed(2)}"
+        app:invertColors="${config.invert ? 'true' : 'false'}"
+        app:mirrorSide="${config.mirrorSide}"
+        app:mirrorOpacity="${config.mirrorOpacity.toFixed(2)}"
+        app:depth3d="${config.depth3d.toFixed(2)}"
+        app:tilt3d="${config.tilt3d ? 'true' : 'false'}"
+        app:dispersal="${config.dispersal.toFixed(2)}"
+        app:touchRadius="${config.touchRadius.toFixed(0)}dp"
+        app:touchStrength="${config.touchStrength.toFixed(2)}"
+        app:touchMode="${config.touchMode}"
+        app:touchReaction="${config.touchReaction}"
+        app:springStiffness="${config.springStiffness.toFixed(3)}"
+        app:waveSpeed="${config.waveSpeed.toFixed(2)}"
+        app:maxParticles="${maxParticles}"
+        app:artSeed="${config.seed}"
         app:animationAmount="${Math.round(config.waveSpeed * 50)}" />
 </FrameLayout>
 `;
@@ -590,7 +812,45 @@ export function generateBrailleXmlFiles(
         <attr name="dotShape" format="enum">
             <enum name="square" value="0" />
             <enum name="circle" value="1" />
+            <enum name="diamond" value="2" />
+            <enum name="ring" value="3" />
+            <enum name="cross" value="4" />
+            <enum name="triangle" value="5" />
+            <enum name="line" value="6" />
+            <enum name="star" value="7" />
         </attr>
+        <attr name="dotScale" format="float" />
+        <attr name="dotDensity" format="float" />
+        <attr name="contrast" format="float" />
+        <attr name="invertColors" format="boolean" />
+        <attr name="mirrorSide" format="enum">
+            <enum name="off" value="0" />
+            <enum name="bottom" value="1" />
+            <enum name="top" value="2" />
+            <enum name="left" value="3" />
+            <enum name="right" value="4" />
+        </attr>
+        <attr name="mirrorOpacity" format="float" />
+        <attr name="depth3d" format="float" />
+        <attr name="tilt3d" format="boolean" />
+        <attr name="dispersal" format="float" />
+        <attr name="touchRadius" format="dimension" />
+        <attr name="touchStrength" format="float" />
+        <attr name="touchMode" format="enum">
+            <enum name="repel" value="0" />
+            <enum name="attract" value="1" />
+            <enum name="scatter" value="2" />
+        </attr>
+        <attr name="touchReaction" format="enum">
+            <enum name="wave" value="0" />
+            <enum name="ripple" value="1" />
+            <enum name="pulse" value="2" />
+            <enum name="scatter" value="3" />
+        </attr>
+        <attr name="springStiffness" format="float" />
+        <attr name="waveSpeed" format="float" />
+        <attr name="maxParticles" format="integer" />
+        <attr name="artSeed" format="integer" />
         <attr name="animationAmount" format="integer" />
     </declare-styleable>
 </resources>
@@ -609,6 +869,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -618,7 +879,7 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Custom Android View (${spec.label}) recreating DotArtView + square DotMesh rendering.
+ * Custom Android View (${spec.label}) recreating DotArtView + 8-shape DotMesh + mirror reflection.
  * Animation: ${spec.animationName}
  */
 class ${name}DotView @JvmOverloads constructor(
@@ -629,9 +890,26 @@ class ${name}DotView @JvmOverloads constructor(
     private class Wave(val x: Float, val y: Float, var radius: Float = 0f, val power: Float = 0.9f)
 
     var dotShape: String = "${config.dotShape}"
+    var dotScale: Float = ${config.dotScale.toFixed(2)}f
+    var densityScale: Float = ${config.density.toFixed(2)}f
+    var contrast: Float = ${config.contrast.toFixed(2)}f
+    var invert: Boolean = ${config.invert ? 'true' : 'false'}
+    var mirrorSide: String = "${config.mirrorSide}"
+    var mirrorOpacity: Float = ${config.mirrorOpacity.toFixed(2)}f
+    var depth3d: Float = ${config.depth3d.toFixed(2)}f
+    var tilt3d: Boolean = ${config.tilt3d ? 'true' : 'false'}
+    var dispersal: Float = ${config.dispersal.toFixed(2)}f
+    var touchRadius: Float = ${config.touchRadius.toFixed(1)}f
+    var touchStrength: Float = ${config.touchStrength.toFixed(2)}f
+    var touchMode: String = "${config.touchMode}"
+    var touchReaction: String = "${config.touchReaction}"
+    var springStiffness: Float = ${config.springStiffness.toFixed(3)}f
+    var waveSpeed: Float = ${config.waveSpeed.toFixed(2)}f
+    var maxParticles: Int = ${maxParticles}
+    var artSeed: Int = ${config.seed}
     var animationAmount: Int = ${Math.round(config.waveSpeed * 50)}
 
-    private val shape = BrailleShape.fromBraille(BRAILLE_TXT)
+    private val shape = BrailleShape.fromBraille(BRAILLE_TXT, maxParticles)
     private val count = shape.count
     private val cell = min(336f / max(1f, shape.width), 404f / max(1f, shape.height)).coerceAtMost(${spec.cell.toFixed(2)}f)
     private val originLeft = (${BRAILLE_CANVAS_W}f - shape.width * cell) * 0.5f
@@ -642,32 +920,55 @@ class ${name}DotView @JvmOverloads constructor(
     private val vx = FloatArray(count); private val vy = FloatArray(count)
     private val heat = FloatArray(count); private val alpha = FloatArray(count) { 1f }
     private val tone = FloatArray(count)
-    private val quirk = Random(7).let { r -> FloatArray(count) { r.nextFloat() } }
+    private val wait = FloatArray(count); private val shown = FloatArray(count)
+    private val quirk = Random(artSeed).let { r -> FloatArray(count) { r.nextFloat() } }
+    private val scatterX = Random(artSeed + 17).let { r -> FloatArray(count) { (r.nextFloat() * 2f - 1f) * 32f } }
+    private val scatterY = Random(artSeed + 31).let { r -> FloatArray(count) { (r.nextFloat() * 2f - 1f) * 32f } }
     private val waves = ArrayList<Wave>()
 
     private val shades = IntArray(16) {
         ColorUtils.blendARGB(Color.parseColor("${primary}"), Color.parseColor("${secondary}"), it / 15f)
     }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val scratchPath = Path()
 
     private var touching = false
     private var touchX = 0f; private var touchY = 0f
+    private var tiltX = 0f; private var tiltY = 0f
     private var time = 0f
     private var lastNanos = 0L
 
-    init { poseDots(0f, shape, bx, by, alpha, tone, cell, originLeft, originTop) }
+    init {
+        poseDots(0f, shape, bx, by, alpha, tone, cell, originLeft, originTop)
+        for (i in 0 until count) {
+            val dNorm = hypot(bx[i] - ${BRAILLE_CANVAS_W * 0.5}f, by[i] - ${BRAILLE_CANVAS_H * 0.5}f) / 220f
+            wait[i] = dNorm * 0.28f + quirk[i] * 0.16f
+            shown[i] = 0f
+            offY[i] = 16f * (0.4f + quirk[i] * 0.6f)
+        }
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val s = min(width / ${BRAILLE_CANVAS_W}f, height / ${BRAILLE_CANVAS_H}f)
-        val ox = (width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-        val oy = (height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
-        touchX = (event.x - ox) / s; touchY = (event.y - oy) / s
+        val isV = mirrorSide == "left" || mirrorSide == "right"
+        val isH = mirrorSide == "top" || mirrorSide == "bottom"
+        val bw = if (isV) width * 0.56f else width.toFloat()
+        val bh = if (isH) height * 0.62f else height.toFloat()
+        val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+        val ox = when (mirrorSide) { "right" -> 0f; "left" -> width - ${BRAILLE_CANVAS_W}f * s; else -> (width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+        val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> height - ${BRAILLE_CANVAS_H}f * s; else -> (height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
+        touchX = (event.x - ox) / max(0.01f, s); touchY = (event.y - oy) / max(0.01f, s)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 touching = true
-                if (waves.size >= 4) waves.removeAt(0)
-                waves += Wave(touchX, touchY)
+                if (touchReaction == "ripple") {
+                    while (waves.size > 2) waves.removeAt(0)
+                    waves += Wave(touchX, touchY, 0f, 0.92f)
+                    waves += Wave(touchX, touchY, -110f, 0.62f)
+                } else {
+                    if (waves.size >= 4) waves.removeAt(0)
+                    waves += Wave(touchX, touchY)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touching = false
         }
@@ -675,65 +976,144 @@ class ${name}DotView @JvmOverloads constructor(
         return true
     }
 
+    private fun drawDot(canvas: Canvas, cx: Float, cy: Float, d: Float) {
+        val r = d * 0.5f
+        when (dotShape) {
+            "circle" -> { paint.style = Paint.Style.FILL; canvas.drawCircle(cx, cy, r, paint) }
+            "diamond" -> {
+                val k = r * 1.18f; paint.style = Paint.Style.FILL; scratchPath.reset()
+                scratchPath.moveTo(cx, cy - k); scratchPath.lineTo(cx + k, cy); scratchPath.lineTo(cx, cy + k); scratchPath.lineTo(cx - k, cy); scratchPath.close()
+                canvas.drawPath(scratchPath, paint)
+            }
+            "triangle" -> {
+                val k = r * 1.24f; paint.style = Paint.Style.FILL; scratchPath.reset()
+                scratchPath.moveTo(cx, cy - k); scratchPath.lineTo(cx + k * 0.92f, cy + k * 0.72f); scratchPath.lineTo(cx - k * 0.92f, cy + k * 0.72f); scratchPath.close()
+                canvas.drawPath(scratchPath, paint)
+            }
+            "ring" -> { paint.style = Paint.Style.STROKE; paint.strokeWidth = max(0.75f, r * 0.38f); canvas.drawCircle(cx, cy, max(0.8f, r * 1.05f), paint) }
+            "cross" -> {
+                val a = r * 1.18f; paint.style = Paint.Style.STROKE; paint.strokeWidth = max(0.75f, r * 0.38f)
+                canvas.drawLine(cx - a, cy, cx + a, cy, paint); canvas.drawLine(cx, cy - a, cx, cy + a, paint)
+            }
+            "line" -> {
+                val l = r * 1.45f; paint.style = Paint.Style.STROKE; paint.strokeWidth = max(0.8f, r * 0.44f)
+                canvas.drawLine(cx - l * 0.7f, cy + l * 0.7f, cx + l * 0.7f, cy - l * 0.7f, paint)
+            }
+            "star" -> {
+                val o = r * 1.28f; val inn = r * 0.42f; paint.style = Paint.Style.FILL; scratchPath.reset()
+                scratchPath.moveTo(cx, cy - o); scratchPath.lineTo(cx + inn * 0.75f, cy - inn * 0.75f); scratchPath.lineTo(cx + o, cy)
+                scratchPath.lineTo(cx + inn * 0.75f, cy + inn * 0.75f); scratchPath.lineTo(cx, cy + o); scratchPath.lineTo(cx - inn * 0.75f, cy + inn * 0.75f)
+                scratchPath.lineTo(cx - o, cy); scratchPath.lineTo(cx - inn * 0.75f, cy - inn * 0.75f); scratchPath.close()
+                canvas.drawPath(scratchPath, paint)
+            }
+            else -> { paint.style = Paint.Style.FILL; canvas.drawRect(cx - r, cy - r, cx + r, cy + r, paint) }
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val now = System.nanoTime()
         val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1e9f).coerceAtMost(1f / 25f)
         lastNanos = now
-        val amp = (animationAmount / 100f).coerceIn(0f, 1f)
+        val amp = if (animationAmount > 0) (animationAmount / 100f).coerceIn(0f, 1f) else (waveSpeed * 0.5f).coerceIn(0f, 1f)
         val rate = if (amp > 0f) 0.35f + amp * 1.15f else 0f
         if (amp > 0f) {
             time += dt * rate
             poseDots(time, shape, bx, by, alpha, tone, cell, originLeft, originTop)
         }
-        step(dt / 2f); step(dt / 2f)
+        val tTargetX = if (tilt3d && touching) ((touchX / ${BRAILLE_CANVAS_W}f) * 2f - 1f) * 0.34f * depth3d else 0f
+        val tTargetY = if (tilt3d && touching) ((touchY / ${BRAILLE_CANVAS_H}f) * 2f - 1f) * 0.34f * depth3d else 0f
+        tiltX += (tTargetX - tiltX) * min(1f, dt * 6f)
+        tiltY += (tTargetY - tiltY) * min(1f, dt * 6f)
 
-        val s = min(width / ${BRAILLE_CANVAS_W}f, height / ${BRAILLE_CANVAS_H}f)
-        val ox = (width - ${BRAILLE_CANVAS_W}f * s) * 0.5f
-        val oy = (height - ${BRAILLE_CANVAS_H}f * s) * 0.5f
-        val d = max(1.1f, cell * 0.78f * s)
+        val stillRevealing = step(dt / 2f) or step(dt / 2f)
+
+        val isV = mirrorSide == "left" || mirrorSide == "right"
+        val isH = mirrorSide == "top" || mirrorSide == "bottom"
+        val bw = if (isV) width * 0.56f else width.toFloat()
+        val bh = if (isH) height * 0.62f else height.toFloat()
+        val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
+        val ox = when (mirrorSide) { "right" -> 0f; "left" -> width - ${BRAILLE_CANVAS_W}f * s; else -> (width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
+        val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> height - ${BRAILLE_CANVAS_H}f * s; else -> (height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
+        val densityGain = (0.7f + 0.3f * densityScale).coerceIn(0.6f, 1.45f)
+        val d = max(1.05f, cell * 0.78f * s * (dotScale / 0.82f).coerceIn(0.55f, 1.6f) * (1f / densityGain.pow(0.25f)))
+        val contrastPow = 1f / contrast.coerceAtLeast(0.4f)
+
         for (i in 0 until count) {
+            val reveal = shown[i]
+            if (reveal <= 0.01f) continue
             val w = min(1f, heat[i])
-            val shade = (tone[i] + (1f - 2f * tone[i]) * w).coerceIn(0f, 1f)
+            val shade = (tone[i] + (1f - 2f * tone[i]) * w).coerceIn(0f, 1f).pow(contrastPow).coerceIn(0f, 1f)
             paint.color = shades[(shade * 15).toInt().coerceIn(0, 15)]
-            paint.alpha = (alpha[i] * 255f).toInt().coerceIn(0, 255)
-            val cx = ox + (bx[i] + offX[i]) * s; val cy = oy + (by[i] + offY[i]) * s
-            val sz = d * (1f + min(0.4f, w * 0.28f))
-            if (dotShape == "circle") canvas.drawCircle(cx, cy, sz * 0.5f, paint)
-            else canvas.drawRect(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f, paint)
+            val baseA = (alpha[i] * reveal).coerceIn(0f, 1f)
+            paint.alpha = (baseA * 255f).toInt().coerceIn(0, 255)
+            val lx = bx[i] + offX[i] + (by[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f
+            val ly = by[i] + offY[i] + (bx[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f
+            val cx = ox + lx * s; val cy = oy + ly * s
+            val sz = d * (1f + min(0.4f, w * 0.28f)) * (0.45f + 0.55f * reveal)
+            drawDot(canvas, cx, cy, sz)
+
+            if (mirrorSide != "off") {
+                var mx = cx; var my = cy; var fade = 1f
+                when (mirrorSide) {
+                    "bottom" -> { val seam = height * 0.62f; val dist = max(0f, seam - cy); my = seam + 4f + dist * 0.62f; fade = (1f - dist / max(1f, bh)).coerceIn(0f, 1f) }
+                    "top" -> { val seam = height * 0.38f; val dist = max(0f, cy - seam); my = seam - 4f - dist * 0.62f; fade = (1f - dist / max(1f, bh)).coerceIn(0f, 1f) }
+                    "right" -> { val seam = width * 0.56f; val dist = max(0f, seam - cx); mx = seam + 4f + dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
+                    else -> { val seam = width * 0.44f; val dist = max(0f, cx - seam); mx = seam - 4f - dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
+                }
+                val ma = (baseA * mirrorOpacity * fade * 0.85f * 255f).toInt().coerceIn(0, 255)
+                if (ma > 10) { paint.alpha = ma; drawDot(canvas, mx, my, sz * 0.92f) }
+            }
         }
-        if (amp > 0f || touching || waves.isNotEmpty()) postInvalidateOnAnimation()
+        if (amp > 0f || touching || waves.isNotEmpty() || stillRevealing) postInvalidateOnAnimation()
     }
 
-    private fun step(dt: Float) {
+    private fun step(dt: Float): Boolean {
         waves.forEach { it.radius += 620f * dt }
         waves.removeAll { it.radius > 540f }
         val cooling = exp(-2.6f * dt)
+        val touchR = (touchRadius * 0.58f).coerceIn(32f, 140f)
+        val stiffScale = (springStiffness / 0.14f).coerceIn(0.4f, 2.4f)
+        val modeSign = if (touchMode == "attract") -0.75f else 1f
+        var moving = false
         for (i in 0 until count) {
+            if (wait[i] > 0f) { wait[i] = max(0f, wait[i] - dt); moving = true }
+            else if (shown[i] < 1f) { shown[i] = min(1f, shown[i] + dt * 3.2f); moving = true }
             heat[i] *= cooling
-            val pull = 7.5f + 4.2f * quirk[i]
-            var fx = -offX[i] * pull * pull - vx[i] * 1.4f * pull
-            var fy = -offY[i] * pull * pull - vy[i] * 1.4f * pull
+            val tx = scatterX[i] * dispersal; val ty = scatterY[i] * dispersal
+            val pull = (7.5f + 4.2f * quirk[i]) * stiffScale
+            var fx = (tx - offX[i]) * pull * pull - vx[i] * 1.4f * pull
+            var fy = (ty - offY[i]) * pull * pull - vy[i] * 1.4f * pull
             if (touching) {
                 val dx = bx[i] + offX[i] - touchX; val dy = by[i] + offY[i] - touchY
                 val dist = hypot(dx, dy)
-                if (dist < 62f && dist > 0.1f) {
-                    val near = 1f - dist / 62f
-                    fx += dx / dist * near * 6500f; fy += dy / dist * near * 6500f
+                if (dist < touchR && dist > 0.1f) {
+                    val near = 1f - dist / touchR
+                    val swirl = if (touchMode == "scatter") (quirk[i] - 0.5f) * 2.2f else 0f
+                    val push = near * 6500f * touchStrength * modeSign
+                    fx += (dx / dist - (dy / dist) * swirl * 0.45f) * push
+                    fy += (dy / dist + (dx / dist) * swirl * 0.45f) * push
                     heat[i] = max(heat[i], near * 1.4f)
                 }
             }
+            val wBand = if (touchReaction == "ripple") 62f else if (touchReaction == "pulse") 76f else 36f
+            val wForce = if (touchReaction == "pulse") 2100f else if (touchReaction == "ripple") 2800f else if (touchReaction == "scatter") 3600f else 3200f
             for (w in waves) {
+                if (w.radius < 0f) continue
                 val dx = bx[i] + offX[i] - w.x; val dy = by[i] + offY[i] - w.y
-                val dist = hypot(dx, dy); val off = abs(dist - w.radius)
-                if (off < 36f && dist > 0.1f) {
-                    val near = (1f - off / 36f) * w.power
-                    fx += dx / dist * near * 3200f; fy += dy / dist * near * 3200f
-                    heat[i] = max(heat[i], near * 0.8f)
+                val dist = hypot(dx, dy); val delta = dist - w.radius; val off = abs(delta)
+                if (off < wBand && dist > 0.1f) {
+                    val near = (1f - off / wBand) * w.power
+                    val mod = when (touchReaction) { "ripple" -> sin((delta / wBand) * PI.toFloat() * 2.5f); "scatter" -> 0.55f + quirk[i] * 0.9f; else -> 1f }
+                    fx += dx / dist * near * mod * wForce * touchStrength
+                    fy += dy / dist * near * mod * wForce * touchStrength
+                    heat[i] = max(heat[i], near * if (touchReaction == "pulse") 1.2f else 0.85f)
                 }
             }
             vx[i] += fx * dt; vy[i] += fy * dt
             offX[i] += vx[i] * dt; offY[i] += vy[i] * dt
+            if (abs(offX[i] - tx) > 0.05f || abs(offY[i] - ty) > 0.05f || heat[i] > 0.02f) moving = true
         }
+        return moving
     }
 
     private fun bump(distance: Float, width: Float) = (distance / width).let { if (abs(it) > 3f) 0f else exp(-it * it) }
@@ -745,7 +1125,7 @@ class ${name}DotView @JvmOverloads constructor(
         companion object {
             private val BRAILLE_X = intArrayOf(0, 0, 0, 1, 1, 1, 0, 1)
             private val BRAILLE_Y = intArrayOf(0, 1, 2, 0, 1, 2, 3, 3)
-            fun fromBraille(art: String): BrailleShape {
+            fun fromBraille(art: String, maxParticles: Int = ${maxParticles}): BrailleShape {
                 val rx = ArrayList<Int>(); val ry = ArrayList<Int>()
                 art.lines().forEachIndexed { r, line ->
                     line.forEachIndexed { c, ch ->
@@ -757,7 +1137,11 @@ class ${name}DotView @JvmOverloads constructor(
                 }
                 if (rx.isEmpty()) return BrailleShape(floatArrayOf(0f), floatArrayOf(0f), 1f, 1f)
                 val l = rx.min(); val t = ry.min()
-                return BrailleShape(FloatArray(rx.size) { (rx[it] - l).toFloat() }, FloatArray(ry.size) { (ry[it] - t).toFloat() }, (rx.max() - l + 1).toFloat(), (ry.max() - t + 1).toFloat())
+                val stride = max(1, ceil(rx.size.toFloat() / max(100, maxParticles)).toInt())
+                val ox = ArrayList<Float>(); val oy = ArrayList<Float>()
+                var i = 0
+                while (i < rx.size) { ox += (rx[i] - l).toFloat(); oy += (ry[i] - t).toFloat(); i += stride }
+                return BrailleShape(ox.toFloatArray(), oy.toFloatArray(), (rx.max() - l + 1).toFloat(), (ry.max() - t + 1).toFloat())
             }
         }
     }
@@ -786,6 +1170,7 @@ export function generateBrailleHtmlFiles(
   const sceneId = resolveBrailleSceneId(braille.id);
   const spec = getBrailleSceneSpec(sceneId);
   const colors = resolveEffectiveColors(config);
+  const maxParticles = getExportMaxParticles(config);
   const code = `<!doctype html>
 <html lang="en">
 <head>
@@ -807,6 +1192,23 @@ export function generateBrailleHtmlFiles(
       dotPrimary: colors.dotPrimary,
       dotSecondary: colors.dotSecondary,
       dotShape: config.dotShape,
+      dotScale: config.dotScale,
+      density: config.density,
+      contrast: config.contrast,
+      invert: config.invert,
+      mirrorSide: config.mirrorSide,
+      mirrorOpacity: config.mirrorOpacity,
+      depth3d: config.depth3d,
+      tilt3d: config.tilt3d,
+      dispersal: config.dispersal,
+      touchRadius: config.touchRadius,
+      touchStrength: config.touchStrength,
+      touchMode: config.touchMode,
+      touchReaction: config.touchReaction,
+      springStiffness: config.springStiffness,
+      waveSpeed: config.waveSpeed,
+      maxParticles,
+      seed: config.seed,
       animationAmount: Math.round(config.waveSpeed * 50),
       playing: config.playing,
     }, null, 2)};
@@ -814,8 +1216,9 @@ export function generateBrailleHtmlFiles(
     const BRAILLE_X = [0, 0, 0, 1, 1, 1, 0, 1];
     const BRAILLE_Y = [0, 1, 2, 0, 1, 2, 3, 3];
     const bump = (d, w) => Math.abs(d / w) > 3 ? 0 : Math.exp(-(d / w) * (d / w));
+    ${jsDrawShapeFn(false)}
 
-    function fromBraille(art) {
+    function fromBraille(art, maxP) {
       const rx = [], ry = [];
       art.split(/\\r?\\n/).forEach((line, row) => {
         for (let col = 0; col < line.length; col++) {
@@ -827,10 +1230,13 @@ export function generateBrailleHtmlFiles(
       });
       if (!rx.length) return { xs: [0], ys: [0], width: 1, height: 1, count: 1 };
       const minX = Math.min(...rx), minY = Math.min(...ry);
-      return { xs: rx.map(v => v - minX), ys: ry.map(v => v - minY), width: Math.max(...rx) - minX + 1, height: Math.max(...ry) - minY + 1, count: rx.length };
+      const stride = Math.max(1, Math.ceil(rx.length / Math.max(100, maxP)));
+      const xs = [], ys = [];
+      for (let i = 0; i < rx.length; i += stride) { xs.push(rx[i] - minX); ys.push(ry[i] - minY); }
+      return { xs, ys, width: Math.max(...rx) - minX + 1, height: Math.max(...ry) - minY + 1, count: xs.length };
     }
 
-    const shape = fromBraille(BRAILLE_TXT);
+    const shape = fromBraille(BRAILLE_TXT, CFG.maxParticles);
     const count = shape.count;
     const cell = Math.min(${spec.cell.toFixed(2)}, 336 / Math.max(1, shape.width), 404 / Math.max(1, shape.height));
     const originLeft = (${BRAILLE_CANVAS_W} - shape.width * cell) * 0.5;
@@ -840,16 +1246,37 @@ export function generateBrailleHtmlFiles(
     const offX = new Float32Array(count), offY = new Float32Array(count);
     const vx = new Float32Array(count), vy = new Float32Array(count);
     const heat = new Float32Array(count), alpha = new Float32Array(count).fill(1), tone = new Float32Array(count);
-    let seed = 7;
-    const quirk = Float32Array.from({ length: count }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; });
+    const wait = new Float32Array(count), shown = new Float32Array(count);
+    let rngState = (CFG.seed >>> 0) || 7;
+    const nextRand = () => { rngState = (rngState * 1664525 + 1013904223) >>> 0; return rngState / 4294967296; };
+    const quirk = Float32Array.from({ length: count }, nextRand);
+    const scatterX = Float32Array.from({ length: count }, () => (nextRand() * 2 - 1) * 32);
+    const scatterY = Float32Array.from({ length: count }, () => (nextRand() * 2 - 1) * 32);
 
     ${jsPoseFunction(sceneId)}
     poseDots(0);
+    for (let i = 0; i < count; i++) {
+      const dNorm = Math.hypot(px[i] - 180, py[i] - 215) / 220;
+      wait[i] = dNorm * 0.28 + quirk[i] * 0.16;
+      shown[i] = 0;
+      offY[i] = 16 * (0.4 + quirk[i] * 0.6);
+    }
 
     const canvas = document.getElementById('braille');
     const ctx = canvas.getContext('2d');
     const waves = [];
-    let touching = false, tx = 0, ty = 0, time = 0, last = performance.now(), w = 1, h = 1;
+    let touching = false, tx = 0, ty = 0, tiltX = 0, tiltY = 0, time = 0, last = performance.now(), w = 1, h = 1;
+
+    function getViewport() {
+      const isV = CFG.mirrorSide === 'left' || CFG.mirrorSide === 'right';
+      const isH = CFG.mirrorSide === 'top' || CFG.mirrorSide === 'bottom';
+      const bw = isV ? w * 0.56 : w;
+      const bh = isH ? h * 0.62 : h;
+      const s = Math.min(bw / 360, bh / 430);
+      const ox = CFG.mirrorSide === 'right' ? 0 : CFG.mirrorSide === 'left' ? w - 360 * s : (w - 360 * s) * 0.5;
+      const oy = CFG.mirrorSide === 'bottom' ? 0 : CFG.mirrorSide === 'top' ? h - 430 * s : (h - 430 * s) * 0.5;
+      return { bw, bh, s, ox, oy };
+    }
 
     function resize() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -861,33 +1288,49 @@ export function generateBrailleHtmlFiles(
     resize();
 
     function toLogical(e) {
-      const s = Math.min(w / 360, h / 430);
-      return { x: (e.clientX - (w - 360 * s) * 0.5) / s, y: (e.clientY - (h - 430 * s) * 0.5) / s };
+      const { s, ox, oy } = getViewport();
+      return { x: (e.clientX - ox) / Math.max(0.01, s), y: (e.clientY - oy) / Math.max(0.01, s) };
     }
-    canvas.addEventListener('pointerdown', e => { const p = toLogical(e); touching = true; tx = p.x; ty = p.y; if (waves.length >= 4) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.9 }); });
+    canvas.addEventListener('pointerdown', e => { const p = toLogical(e); touching = true; tx = p.x; ty = p.y; if (CFG.touchReaction === 'ripple') { while (waves.length > 2) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.92 }, { x: tx, y: ty, radius: -110, power: 0.62 }); } else { if (waves.length >= 4) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.9 }); } });
     canvas.addEventListener('pointermove', e => { if (!touching) return; const p = toLogical(e); tx = p.x; ty = p.y; });
     canvas.addEventListener('pointerup', () => touching = false);
     canvas.addEventListener('pointerleave', () => touching = false);
 
-    const hexRgb = h => { const c = h.replace('#',''); return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)]; };
+    const hexRgb = v => { const c = v.replace('#',''); return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)]; };
     const [r1,g1,b1] = hexRgb(CFG.dotPrimary), [r2,g2,b2] = hexRgb(CFG.dotSecondary);
     const shades = Array.from({ length: 16 }, (_, i) => { const k = i / 15; return \`rgb(\${Math.round(r1+(r2-r1)*k)},\${Math.round(g1+(g2-g1)*k)},\${Math.round(b1+(b2-b1)*k)})\`; });
 
     function step(dt) {
       for (let i = waves.length - 1; i >= 0; i--) { waves[i].radius += 620 * dt; if (waves[i].radius > 540) waves.splice(i, 1); }
       const cool = Math.exp(-2.6 * dt);
+      const touchR = Math.min(140, Math.max(32, CFG.touchRadius * 0.58));
+      const stiffScale = Math.min(2.4, Math.max(0.4, CFG.springStiffness / 0.14));
+      const modeSign = CFG.touchMode === 'attract' ? -0.75 : 1;
       for (let i = 0; i < count; i++) {
+        if (wait[i] > 0) wait[i] = Math.max(0, wait[i] - dt);
+        else shown[i] = Math.min(1, shown[i] + dt * 3.2);
         heat[i] *= cool;
-        const pull = 7.5 + 4.2 * quirk[i];
-        let fx = -offX[i] * pull * pull - vx[i] * 1.4 * pull;
-        let fy = -offY[i] * pull * pull - vy[i] * 1.4 * pull;
+        const tgtX = scatterX[i] * CFG.dispersal, tgtY = scatterY[i] * CFG.dispersal;
+        const pull = (7.5 + 4.2 * quirk[i]) * stiffScale;
+        let fx = (tgtX - offX[i]) * pull * pull - vx[i] * 1.4 * pull;
+        let fy = (tgtY - offY[i]) * pull * pull - vy[i] * 1.4 * pull;
         if (touching) {
           const dx = px[i] + offX[i] - tx, dy = py[i] + offY[i] - ty, dist = Math.hypot(dx, dy);
-          if (dist < 62 && dist > 0.1) { const n = 1 - dist / 62; fx += dx / dist * n * 6500; fy += dy / dist * n * 6500; heat[i] = Math.max(heat[i], n * 1.4); }
+          if (dist < touchR && dist > 0.1) {
+            const n = 1 - dist / touchR;
+            const swirl = CFG.touchMode === 'scatter' ? (quirk[i] - 0.5) * 2.2 : 0;
+            const push = n * 6500 * CFG.touchStrength * modeSign;
+            fx += (dx / dist - (dy / dist) * swirl * 0.45) * push;
+            fy += (dy / dist + (dx / dist) * swirl * 0.45) * push;
+            heat[i] = Math.max(heat[i], n * 1.4);
+          }
         }
+        const wBand = CFG.touchReaction === 'ripple' ? 62 : CFG.touchReaction === 'pulse' ? 76 : 36;
+        const wForce = CFG.touchReaction === 'pulse' ? 2100 : CFG.touchReaction === 'ripple' ? 2800 : CFG.touchReaction === 'scatter' ? 3600 : 3200;
         for (const wv of waves) {
-          const dx = px[i] + offX[i] - wv.x, dy = py[i] + offY[i] - wv.y, dist = Math.hypot(dx, dy), off = Math.abs(dist - wv.radius);
-          if (off < 36 && dist > 0.1) { const n = (1 - off / 36) * wv.power; fx += dx / dist * n * 3200; fy += dy / dist * n * 3200; heat[i] = Math.max(heat[i], n * 0.8); }
+          if (wv.radius < 0) continue;
+          const dx = px[i] + offX[i] - wv.x, dy = py[i] + offY[i] - wv.y, dist = Math.hypot(dx, dy), delta = dist - wv.radius, off = Math.abs(delta);
+          if (off < wBand && dist > 0.1) { const n = (1 - off / wBand) * wv.power; const mod = CFG.touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : CFG.touchReaction === 'scatter' ? 0.55 + quirk[i] * 0.9 : 1; fx += dx / dist * n * mod * wForce * CFG.touchStrength; fy += dy / dist * n * mod * wForce * CFG.touchStrength; heat[i] = Math.max(heat[i], n * (CFG.touchReaction === 'pulse' ? 1.2 : 0.85)); }
         }
         vx[i] += fx * dt; vy[i] += fy * dt; offX[i] += vx[i] * dt; offY[i] += vy[i] * dt;
       }
@@ -895,19 +1338,43 @@ export function generateBrailleHtmlFiles(
 
     function frame(now) {
       const dt = Math.min(0.04, Math.max(0.001, (now - last) / 1000)); last = now;
-      const amp = CFG.playing ? Math.min(1, Math.max(0, CFG.animationAmount / 100)) : 0;
+      const amp = CFG.playing ? Math.min(1, Math.max(0, (CFG.animationAmount || CFG.waveSpeed * 50) / 100)) : 0;
       const rate = amp > 0 ? 0.35 + amp * 1.15 : 0;
       if (amp > 0) { time += dt * rate; poseDots(time); }
+      const ttX = CFG.tilt3d && touching ? ((tx / 360) * 2 - 1) * 0.34 * CFG.depth3d : 0;
+      const ttY = CFG.tilt3d && touching ? ((ty / 430) * 2 - 1) * 0.34 * CFG.depth3d : 0;
+      tiltX += (ttX - tiltX) * Math.min(1, dt * 6);
+      tiltY += (ttY - tiltY) * Math.min(1, dt * 6);
       step(dt * 0.5); step(dt * 0.5);
       ctx.fillStyle = CFG.background; ctx.fillRect(0, 0, w, h);
-      const s = Math.min(w / 360, h / 430), ox = (w - 360 * s) * 0.5, oy = (h - 430 * s) * 0.5;
-      const d = Math.max(1.1, cell * 0.78 * s);
+      const { bw, bh, s, ox, oy } = getViewport();
+      const densityGain = Math.min(1.45, Math.max(0.6, 0.7 + 0.3 * CFG.density));
+      const d = Math.max(1.05, cell * 0.78 * s * Math.min(1.6, Math.max(0.55, CFG.dotScale / 0.82)) * Math.pow(densityGain, -0.25));
+      const contrastPow = 1 / Math.max(0.4, CFG.contrast);
       for (let i = 0; i < count; i++) {
-        const warm = Math.min(1, heat[i]), shade = Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm));
-        ctx.fillStyle = shades[Math.round(shade * 15)]; ctx.globalAlpha = alpha[i];
-        const cx = ox + (px[i] + offX[i]) * s, cy = oy + (py[i] + offY[i]) * s, sz = d * (1 + Math.min(0.4, warm * 0.28));
-        if (CFG.dotShape === 'circle') { ctx.beginPath(); ctx.arc(cx, cy, sz * 0.5, 0, Math.PI * 2); ctx.fill(); }
-        else ctx.fillRect(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+        const rev = shown[i];
+        if (rev <= 0.01) continue;
+        const warm = Math.min(1, heat[i]);
+        const shade = Math.pow(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), contrastPow);
+        const col = shades[Math.round(Math.min(1, Math.max(0, shade)) * 15)];
+        ctx.fillStyle = col; ctx.strokeStyle = col;
+        const a = Math.min(1, Math.max(0, alpha[i] * rev));
+        ctx.globalAlpha = a;
+        const lx = px[i] + offX[i] + (py[i] - 215) * tiltX * 0.08;
+        const ly = py[i] + offY[i] + (px[i] - 180) * tiltY * 0.08;
+        const cx = ox + lx * s, cy = oy + ly * s;
+        const sz = d * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
+        drawBrailleDot(ctx, CFG.dotShape, cx, cy, sz);
+
+        if (CFG.mirrorSide !== 'off') {
+          let mx = cx, my = cy, fade = 1;
+          if (CFG.mirrorSide === 'bottom') { const seam = h * 0.62; const dist = Math.max(0, seam - cy); my = seam + 4 + dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
+          else if (CFG.mirrorSide === 'top') { const seam = h * 0.38; const dist = Math.max(0, cy - seam); my = seam - 4 - dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
+          else if (CFG.mirrorSide === 'right') { const seam = w * 0.56; const dist = Math.max(0, seam - cx); mx = seam + 4 + dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
+          else { const seam = w * 0.44; const dist = Math.max(0, cx - seam); mx = seam - 4 - dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
+          const ma = a * CFG.mirrorOpacity * fade * 0.85;
+          if (ma > 0.04) { ctx.globalAlpha = ma; drawBrailleDot(ctx, CFG.dotShape, mx, my, sz * 0.92); }
+        }
       }
       ctx.globalAlpha = 1;
       requestAnimationFrame(frame);
@@ -928,6 +1395,7 @@ export function generateBrailleReactFiles(
   const sceneId = resolveBrailleSceneId(braille.id);
   const spec = getBrailleSceneSpec(sceneId);
   const colors = resolveEffectiveColors(config);
+  const maxParticles = getExportMaxParticles(config);
   const code = `import { useEffect, useRef } from 'react';
 
 const BRAILLE_TXT = ${JSON.stringify(braille.text)};
@@ -936,21 +1404,57 @@ export interface ${name}BrailleProps {
   background?: string;
   dotPrimary?: string;
   dotSecondary?: string;
-  dotShape?: 'square' | 'circle';
+  dotShape?: 'circle' | 'square' | 'diamond' | 'ring' | 'cross' | 'triangle' | 'line' | 'star';
+  dotScale?: number;
+  density?: number;
+  contrast?: number;
+  invert?: boolean;
+  mirrorSide?: 'off' | 'bottom' | 'top' | 'left' | 'right';
+  mirrorOpacity?: number;
+  depth3d?: number;
+  tilt3d?: boolean;
+  dispersal?: number;
+  touchRadius?: number;
+  touchStrength?: number;
+  touchMode?: 'repel' | 'attract' | 'scatter';
+  touchReaction?: 'wave' | 'ripple' | 'pulse' | 'scatter';
+  springStiffness?: number;
+  waveSpeed?: number;
+  maxParticles?: number;
+  seed?: number;
   animationAmount?: number; // 0 = still, 1..100 = ambient motion
   playing?: boolean;
   className?: string;
 }
 
+${jsDrawShapeFn(true)}
+
 /**
- * Interactive ${spec.label} Braille Dot component (Square dots default).
- * Replicates Kotlin DotShape.fromBraille() + heat-shift touch repulsion + Wave rings.
+ * Interactive ${spec.label} Braille Dot component with full Lattice Studio parity.
+ * Replicates Kotlin DotShape.fromBraille() + staggered intro + mirror reflection + Wave rings.
  */
 export function ${name}Braille({
   background = '${colors.background}',
   dotPrimary = '${colors.dotPrimary}',
   dotSecondary = '${colors.dotSecondary}',
-  dotShape = '${config.dotShape === 'circle' ? 'circle' : 'square'}',
+  dotShape = '${config.dotShape}',
+  dotScale = ${config.dotScale.toFixed(2)},
+  density = ${config.density.toFixed(2)},
+  contrast = ${config.contrast.toFixed(2)},
+  invert = ${config.invert ? 'true' : 'false'},
+  mirrorSide = '${config.mirrorSide}',
+  mirrorOpacity = ${config.mirrorOpacity.toFixed(2)},
+  depth3d = ${config.depth3d.toFixed(2)},
+  tilt3d = ${config.tilt3d ? 'true' : 'false'},
+  dispersal = ${config.dispersal.toFixed(2)},
+  touchRadius = ${config.touchRadius.toFixed(1)},
+  touchStrength = ${config.touchStrength.toFixed(2)},
+  touchMode = '${config.touchMode}',
+  touchReaction = '${config.touchReaction}',
+  springStiffness = ${config.springStiffness.toFixed(3)},
+  waveSpeed = ${config.waveSpeed.toFixed(2)},
+  maxParticles = ${maxParticles},
+  seed = ${config.seed},
   animationAmount = ${Math.round(config.waveSpeed * 50)},
   playing = ${config.playing},
   className = 'w-full h-full block',
@@ -977,9 +1481,12 @@ export function ${name}Braille({
       }
     });
     const minX = Math.min(...rx), minY = Math.min(...ry);
+    const stride = Math.max(1, Math.ceil(rx.length / Math.max(100, maxParticles)));
+    const xs: number[] = [], ys: number[] = [];
+    for (let i = 0; i < rx.length; i += stride) { xs.push(rx[i] - minX); ys.push(ry[i] - minY); }
     const shape = {
-      xs: rx.map((v) => v - minX),
-      ys: ry.map((v) => v - minY),
+      xs,
+      ys,
       width: Math.max(...rx) - minX + 1,
       height: Math.max(...ry) - minY + 1,
     };
@@ -992,14 +1499,35 @@ export function ${name}Braille({
     const offX = new Float32Array(count), offY = new Float32Array(count);
     const vx = new Float32Array(count), vy = new Float32Array(count);
     const heat = new Float32Array(count), alpha = new Float32Array(count).fill(1), tone = new Float32Array(count);
-    let seed = 7;
-    const quirk = Float32Array.from({ length: count }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; });
+    const wait = new Float32Array(count), shown = new Float32Array(count);
+    let rngState = (seed >>> 0) || 7;
+    const nextRand = () => { rngState = (rngState * 1664525 + 1013904223) >>> 0; return rngState / 4294967296; };
+    const quirk = Float32Array.from({ length: count }, nextRand);
+    const scatterX = Float32Array.from({ length: count }, () => (nextRand() * 2 - 1) * 32);
+    const scatterY = Float32Array.from({ length: count }, () => (nextRand() * 2 - 1) * 32);
 
     ${jsPoseFunction(sceneId)}
     poseDots(0);
+    for (let i = 0; i < count; i++) {
+      const dNorm = Math.hypot(px[i] - 180, py[i] - 215) / 220;
+      wait[i] = dNorm * 0.28 + quirk[i] * 0.16;
+      shown[i] = 0;
+      offY[i] = 16 * (0.4 + quirk[i] * 0.6);
+    }
 
-    let raf = 0, w = 1, h = 1, time = 0, last = performance.now(), touching = false, tx = 0, ty = 0;
+    let raf = 0, w = 1, h = 1, time = 0, last = performance.now(), touching = false, tx = 0, ty = 0, tiltX = 0, tiltY = 0;
     const waves: Array<{ x: number; y: number; radius: number; power: number }> = [];
+
+    const getViewport = () => {
+      const isV = mirrorSide === 'left' || mirrorSide === 'right';
+      const isH = mirrorSide === 'top' || mirrorSide === 'bottom';
+      const bw = isV ? w * 0.56 : w;
+      const bh = isH ? h * 0.62 : h;
+      const s = Math.min(bw / 360, bh / 430);
+      const ox = mirrorSide === 'right' ? 0 : mirrorSide === 'left' ? w - 360 * s : (w - 360 * s) * 0.5;
+      const oy = mirrorSide === 'bottom' ? 0 : mirrorSide === 'top' ? h - 430 * s : (h - 430 * s) * 0.5;
+      return { bw, bh, s, ox, oy };
+    };
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -1010,10 +1538,10 @@ export function ${name}Braille({
     };
     const toLogical = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
-      const s = Math.min(rect.width / 360, rect.height / 430);
-      return { x: (e.clientX - rect.left - (rect.width - 360 * s) * 0.5) / s, y: (e.clientY - rect.top - (rect.height - 430 * s) * 0.5) / s };
+      const { s, ox, oy } = getViewport();
+      return { x: (e.clientX - rect.left - ox) / Math.max(0.01, s), y: (e.clientY - rect.top - oy) / Math.max(0.01, s) };
     };
-    const onDown = (e: PointerEvent) => { const p = toLogical(e); touching = true; tx = p.x; ty = p.y; if (waves.length >= 4) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.9 }); };
+    const onDown = (e: PointerEvent) => { const p = toLogical(e); touching = true; tx = p.x; ty = p.y; if (touchReaction === 'ripple') { while (waves.length > 2) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.92 }, { x: tx, y: ty, radius: -110, power: 0.62 }); } else { if (waves.length >= 4) waves.shift(); waves.push({ x: tx, y: ty, radius: 0, power: 0.9 }); } };
     const onMove = (e: PointerEvent) => { if (!touching) return; const p = toLogical(e); tx = p.x; ty = p.y; };
     const onUp = () => { touching = false; };
 
@@ -1032,46 +1560,86 @@ export function ${name}Braille({
     const hex = (v: string) => { const c = v.replace('#', ''); return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)]; };
     const [r1,g1,b1] = hex(dotPrimary), [r2,g2,b2] = hex(dotSecondary);
     const shades = Array.from({ length: 16 }, (_, i) => { const k = i / 15; return \`rgb(\${Math.round(r1+(r2-r1)*k)},\${Math.round(g1+(g2-g1)*k)},\${Math.round(b1+(b2-b1)*k)})\`; });
+    const touchR = Math.min(140, Math.max(32, touchRadius * 0.58));
+    const stiffScale = Math.min(2.4, Math.max(0.4, springStiffness / 0.14));
+    const modeSign = touchMode === 'attract' ? -0.75 : 1;
+    const contrastPow = 1 / Math.max(0.4, contrast);
+    const densityGain = Math.min(1.45, Math.max(0.6, 0.7 + 0.3 * density));
 
     const tick = (now: number) => {
       const dt = Math.min(0.04, Math.max(0.001, (now - last) / 1000)); last = now;
-      const amp = playing ? Math.min(1, Math.max(0, animationAmount / 100)) : 0;
+      const amp = playing ? Math.min(1, Math.max(0, (animationAmount || waveSpeed * 50) / 100)) : 0;
       const rate = amp > 0 ? 0.35 + amp * 1.15 : 0;
       if (amp > 0) { time += dt * rate; poseDots(time); }
+      const ttX = tilt3d && touching ? ((tx / 360) * 2 - 1) * 0.34 * depth3d : 0;
+      const ttY = tilt3d && touching ? ((ty / 430) * 2 - 1) * 0.34 * depth3d : 0;
+      tiltX += (ttX - tiltX) * Math.min(1, dt * 6);
+      tiltY += (ttY - tiltY) * Math.min(1, dt * 6);
       for (let pass = 0; pass < 2; pass++) {
         const sd = dt * 0.5, cool = Math.exp(-2.6 * sd);
         for (let i = waves.length - 1; i >= 0; i--) { waves[i].radius += 620 * sd; if (waves[i].radius > 540) waves.splice(i, 1); }
         for (let i = 0; i < count; i++) {
+          if (wait[i] > 0) wait[i] = Math.max(0, wait[i] - sd);
+          else shown[i] = Math.min(1, shown[i] + sd * 3.2);
           heat[i] *= cool;
-          const pull = 7.5 + 4.2 * quirk[i];
-          let fx = -offX[i] * pull * pull - vx[i] * 1.4 * pull, fy = -offY[i] * pull * pull - vy[i] * 1.4 * pull;
+          const tgtX = scatterX[i] * dispersal, tgtY = scatterY[i] * dispersal;
+          const pull = (7.5 + 4.2 * quirk[i]) * stiffScale;
+          let fx = (tgtX - offX[i]) * pull * pull - vx[i] * 1.4 * pull, fy = (tgtY - offY[i]) * pull * pull - vy[i] * 1.4 * pull;
           if (touching) {
             const dx = px[i] + offX[i] - tx, dy = py[i] + offY[i] - ty, d = Math.hypot(dx, dy);
-            if (d < 62 && d > 0.1) { const n = 1 - d / 62; fx += dx / d * n * 6500; fy += dy / d * n * 6500; heat[i] = Math.max(heat[i], n * 1.4); }
+            if (d < touchR && d > 0.1) {
+              const n = 1 - d / touchR;
+              const swirl = touchMode === 'scatter' ? (quirk[i] - 0.5) * 2.2 : 0;
+              const push = n * 6500 * touchStrength * modeSign;
+              fx += (dx / d - (dy / d) * swirl * 0.45) * push;
+              fy += (dy / d + (dx / d) * swirl * 0.45) * push;
+              heat[i] = Math.max(heat[i], n * 1.4);
+            }
           }
+          const wBand = touchReaction === 'ripple' ? 62 : touchReaction === 'pulse' ? 76 : 36;
+          const wForce = touchReaction === 'pulse' ? 2100 : touchReaction === 'ripple' ? 2800 : touchReaction === 'scatter' ? 3600 : 3200;
           for (const wv of waves) {
-            const dx = px[i] + offX[i] - wv.x, dy = py[i] + offY[i] - wv.y, d = Math.hypot(dx, dy), off = Math.abs(d - wv.radius);
-            if (off < 36 && d > 0.1) { const n = (1 - off / 36) * wv.power; fx += dx / d * n * 3200; fy += dy / d * n * 3200; heat[i] = Math.max(heat[i], n * 0.8); }
+            if (wv.radius < 0) continue;
+            const dx = px[i] + offX[i] - wv.x, dy = py[i] + offY[i] - wv.y, d = Math.hypot(dx, dy), delta = d - wv.radius, off = Math.abs(delta);
+            if (off < wBand && d > 0.1) { const n = (1 - off / wBand) * wv.power; const mod = touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : touchReaction === 'scatter' ? 0.55 + quirk[i] * 0.9 : 1; fx += dx / d * n * mod * wForce * touchStrength; fy += dy / d * n * mod * wForce * touchStrength; heat[i] = Math.max(heat[i], n * (touchReaction === 'pulse' ? 1.2 : 0.85)); }
           }
           vx[i] += fx * sd; vy[i] += fy * sd; offX[i] += vx[i] * sd; offY[i] += vy[i] * sd;
         }
       }
       ctx.fillStyle = background; ctx.fillRect(0, 0, w, h);
-      const s = Math.min(w / 360, h / 430), ox = (w - 360 * s) * 0.5, oy = (h - 430 * s) * 0.5;
-      const d = Math.max(1.1, cell * 0.78 * s);
+      const { bw, bh, s, ox, oy } = getViewport();
+      const d = Math.max(1.05, cell * 0.78 * s * Math.min(1.6, Math.max(0.55, dotScale / 0.82)) * Math.pow(densityGain, -0.25));
       for (let i = 0; i < count; i++) {
-        const warm = Math.min(1, heat[i]), shade = Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm));
-        ctx.fillStyle = shades[Math.round(shade * 15)]; ctx.globalAlpha = alpha[i];
-        const cx = ox + (px[i] + offX[i]) * s, cy = oy + (py[i] + offY[i]) * s, sz = d * (1 + Math.min(0.4, warm * 0.28));
-        if (dotShape === 'circle') { ctx.beginPath(); ctx.arc(cx, cy, sz * 0.5, 0, Math.PI * 2); ctx.fill(); }
-        else ctx.fillRect(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+        const rev = shown[i];
+        if (rev <= 0.01) continue;
+        const warm = Math.min(1, heat[i]);
+        const shade = Math.pow(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), contrastPow);
+        const col = shades[Math.round(Math.min(1, Math.max(0, shade)) * 15)];
+        ctx.fillStyle = col; ctx.strokeStyle = col;
+        const a = Math.min(1, Math.max(0, alpha[i] * rev));
+        ctx.globalAlpha = a;
+        const lx = px[i] + offX[i] + (py[i] - 215) * tiltX * 0.08;
+        const ly = py[i] + offY[i] + (px[i] - 180) * tiltY * 0.08;
+        const cx = ox + lx * s, cy = oy + ly * s;
+        const sz = d * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
+        drawBrailleDot(ctx, dotShape, cx, cy, sz);
+
+        if (mirrorSide !== 'off') {
+          let mx = cx, my = cy, fade = 1;
+          if (mirrorSide === 'bottom') { const seam = h * 0.62; const dist = Math.max(0, seam - cy); my = seam + 4 + dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
+          else if (mirrorSide === 'top') { const seam = h * 0.38; const dist = Math.max(0, cy - seam); my = seam - 4 - dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
+          else if (mirrorSide === 'right') { const seam = w * 0.56; const dist = Math.max(0, seam - cx); mx = seam + 4 + dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
+          else { const seam = w * 0.44; const dist = Math.max(0, cx - seam); mx = seam - 4 - dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
+          const ma = a * mirrorOpacity * fade * 0.85;
+          if (ma > 0.04) { ctx.globalAlpha = ma; drawBrailleDot(ctx, dotShape, mx, my, sz * 0.92); }
+        }
       }
       ctx.globalAlpha = 1;
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(raf); if (resizeRaf) cancelAnimationFrame(resizeRaf); ro.disconnect(); canvas.removeEventListener('pointerdown', onDown); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerup', onUp); canvas.removeEventListener('pointerleave', onUp); };
-  }, [background, dotPrimary, dotSecondary, dotShape, animationAmount, playing]);
+  }, [background, dotPrimary, dotSecondary, dotShape, dotScale, density, contrast, invert, mirrorSide, mirrorOpacity, depth3d, tilt3d, dispersal, touchRadius, touchStrength, touchMode, touchReaction, springStiffness, waveSpeed, maxParticles, seed, animationAmount, playing]);
 
   return <canvas ref={canvasRef} className={className} style={{ touchAction: 'none' }} />;
 }

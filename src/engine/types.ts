@@ -6,7 +6,21 @@ export type PresetId =
   | 'voronoi-stipple';
 
 export type TouchMode = 'repel' | 'attract' | 'scatter';
+export type TouchReaction = 'wave' | 'ripple' | 'pulse' | 'scatter';
 export type MirrorSide = 'off' | 'bottom' | 'top' | 'left' | 'right';
+
+export const TOUCH_MODE_OPTIONS: Array<{ id: TouchMode; label: string; hint: string }> = [
+  { id: 'repel', label: 'Repel', hint: 'Clean radial push with heat shift on hover or drag.' },
+  { id: 'attract', label: 'Attract', hint: 'Draws dots gently toward the pointer with warm highlight.' },
+  { id: 'scatter', label: 'Scatter', hint: 'Adds swirling jitter and drag momentum along the wake.' },
+];
+
+export const TOUCH_REACTION_OPTIONS: Array<{ id: TouchReaction; label: string; hint: string }> = [
+  { id: 'wave', label: 'Wave', hint: 'Clean expanding ring wave and heat shift matching Braille art.' },
+  { id: 'ripple', label: 'Ripple', hint: 'Harmonic double-echo water ripples radiating outward.' },
+  { id: 'pulse', label: 'Pulse', hint: 'Soft radial lift and bloom glow without scattering dots.' },
+  { id: 'scatter', label: 'Scatter', hint: 'Energetic randomized burst dispersal on tap or click.' },
+];
 
 export type DotShape =
   | 'circle'
@@ -100,6 +114,7 @@ export interface ArtConfig {
   touchRadius: number; // Interaction radius in logical px (40..220)
   touchStrength: number; // Force multiplier (0.3..2.5)
   touchMode: TouchMode;
+  touchReaction: TouchReaction;
   springStiffness: number; // Return spring stiffness (0.02..0.22)
   waveSpeed: number; // Idle animation amount mapped to 0..100 slider (0..2.0; 0 = static)
   seed: number;
@@ -337,7 +352,8 @@ export const DEFAULT_CONFIG: ArtConfig = {
   tilt3d: true,
   touchRadius: 110,
   touchStrength: 1.35,
-  touchMode: 'scatter',
+  touchMode: 'repel',
+  touchReaction: 'wave',
   springStiffness: 0.08,
   waveSpeed: 0,
   seed: 4219,

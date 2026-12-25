@@ -1,5 +1,5 @@
 import { getMirrorLayout, mixHexRgb, parseHexRgb, resolveEffectiveColors } from './particles';
-import { ArtConfig, DotShape, MirrorSide } from './types';
+import { ArtConfig, DotShape, MirrorSide, TouchMode, TouchReaction } from './types';
 
 export type BrailleSceneId =
   | 'god'
@@ -845,8 +845,10 @@ export function stepBrailleDots(
   pointer: BraillePointer,
   dt: number,
   animAmp: number,
-  touchRadius = 62,
-  touchForce = 6500
+  touchRadius = 64,
+  touchForce = 6500,
+  touchMode: TouchMode = 'repel',
+  touchReaction: TouchReaction = 'wave'
 ): boolean {
   const safeDt = Math.min(1 / 25, Math.max(0.001, dt));
   const animRate = animAmp > 0 ? 0.35 + animAmp * 1.15 : 0;
@@ -886,7 +888,7 @@ export function stepBrailleDots(
 
   const subDt = safeDt * 0.5;
   for (let pass = 0; pass < 2; pass++) {
-    stepSub(state, pointer, subDt, touchRadius, touchForce);
+    stepSub(state, pointer, subDt, touchRadius, touchForce, touchMode, touchReaction);
   }
 
   return animAmp > 0 || state.disturbed || pointer.touching || pointer.waves.length > 0;
@@ -897,11 +899,14 @@ function stepSub(
   pointer: BraillePointer,
   dt: number,
   touchRadius: number,
-  touchForce: number
+  touchForce: number,
+  touchMode: TouchMode,
+  touchReaction: TouchReaction
 ): void {
   const waveSpeed = 620;
-  const waveBand = 36;
-  const waveForce = 3200;
+  const waveBand = touchReaction === 'ripple' ? 62 : touchReaction === 'pulse' ? 76 : 36;
+  const waveForce =
+    touchReaction === 'pulse' ? 2100 : touchReaction === 'ripple' ? 2800 : touchReaction === 'scatter' ? 3600 : 3200;
 
   for (let w = pointer.waves.length - 1; w >= 0; w--) {
     pointer.waves[w].radius += waveSpeed * dt;
@@ -936,8 +941,19 @@ function stepSub(
       if (distSq < rSq && distSq > 0.01) {
         const dist = Math.sqrt(distSq);
         const near = 1 - dist / touchRadius;
-        fx += (dx / dist) * near * touchForce;
-        fy += (dy / dist) * near * touchForce;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        if (touchMode === 'attract') {
+          fx -= ux * near * touchForce * 0.78;
+          fy -= uy * near * touchForce * 0.78;
+        } else if (touchMode === 'scatter') {
+          const swirl = (quirk[i] - 0.5) * 2.2;
+          fx += (ux - uy * swirl * 0.45) * near * touchForce;
+          fy += (uy + ux * swirl * 0.45) * near * touchForce;
+        } else {
+          fx += ux * near * touchForce;
+          fy += uy * near * touchForce;
+        }
         const nextHeat = near * 1.4;
         if (nextHeat > heat[i]) heat[i] = nextHeat;
       }
@@ -945,16 +961,40 @@ function stepSub(
 
     for (let w = 0; w < pointer.waves.length; w++) {
       const wave = pointer.waves[w];
+      if (wave.radius < 0) continue;
       const dx = x[i] + offX[i] - wave.x;
       const dy = y[i] + offY[i] - wave.y;
       const dist = Math.hypot(dx, dy);
-      const off = Math.abs(dist - wave.radius);
+      const delta = dist - wave.radius;
+      const off = Math.abs(delta);
       if (off < waveBand && dist > 0.1) {
         const near = (1 - off / waveBand) * wave.power;
-        fx += (dx / dist) * near * waveForce;
-        fy += (dy / dist) * near * waveForce;
-        const nextHeat = near * 0.8;
-        if (nextHeat > heat[i]) heat[i] = nextHeat;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        if (touchReaction === 'ripple') {
+          const osc = Math.sin((delta / waveBand) * Math.PI * 2.5);
+          fx += ux * osc * near * waveForce;
+          fy += uy * osc * near * waveForce;
+          const nextHeat = near * 0.78;
+          if (nextHeat > heat[i]) heat[i] = nextHeat;
+        } else if (touchReaction === 'pulse') {
+          fx += ux * near * waveForce;
+          fy += uy * near * waveForce;
+          const nextHeat = near * 1.2;
+          if (nextHeat > heat[i]) heat[i] = nextHeat;
+        } else if (touchReaction === 'scatter') {
+          const spread = 0.55 + quirk[i] * 0.9;
+          const swirl = (quirk[i] - 0.5) * 1.7;
+          fx += (ux - uy * swirl * 0.35) * near * waveForce * spread;
+          fy += (uy + ux * swirl * 0.35) * near * waveForce * spread;
+          const nextHeat = near * 0.95;
+          if (nextHeat > heat[i]) heat[i] = nextHeat;
+        } else {
+          fx += ux * near * waveForce;
+          fy += uy * near * waveForce;
+          const nextHeat = near * 0.8;
+          if (nextHeat > heat[i]) heat[i] = nextHeat;
+        }
       }
     }
 

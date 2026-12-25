@@ -327,15 +327,34 @@ export function ProceduralCanvas({
     if (!interactive) return;
     const { nx, ny } = toNorm(e);
     const p = pointerRef.current;
+    const reaction = configRef.current.touchReaction ?? 'wave';
     p.active = true;
     p.nx = nx;
     p.ny = ny;
-    p.burst = 0.85;
-    p.burstX = nx;
-    p.burstY = ny;
     if (!p.waves) p.waves = [];
-    if (p.waves.length >= 4) p.waves.shift();
-    p.waves.push({ x: nx, y: ny, power: 1.0, radius: 0 });
+    if (reaction === 'ripple') {
+      while (p.waves.length > 2) p.waves.shift();
+      p.burst = 0;
+      p.waves.push({ x: nx, y: ny, power: 1.0, radius: 0 });
+      p.waves.push({ x: nx, y: ny, power: 0.68, radius: -0.45 });
+    } else if (reaction === 'pulse') {
+      if (p.waves.length >= 4) p.waves.shift();
+      p.burst = 0.72;
+      p.burstX = nx;
+      p.burstY = ny;
+      p.waves.push({ x: nx, y: ny, power: 0.58, radius: 0 });
+    } else if (reaction === 'scatter') {
+      if (p.waves.length >= 4) p.waves.shift();
+      p.burst = 0.9;
+      p.burstX = nx;
+      p.burstY = ny;
+      p.waves.push({ x: nx, y: ny, power: 0.85, radius: 0 });
+    } else {
+      // Default 'wave' — crisp Braille-style expanding ring without scatter burst
+      if (p.waves.length >= 4) p.waves.shift();
+      p.burst = 0;
+      p.waves.push({ x: nx, y: ny, power: 1.0, radius: 0 });
+    }
     wakeRef.current();
   };
 
@@ -358,6 +377,8 @@ export function ProceduralCanvas({
       data-dispersal={config.dispersal.toFixed(2)}
       data-invert={config.invert ? 'true' : 'false'}
       data-mirror={config.mirrorSide}
+      data-touch-mode={config.touchMode}
+      data-touch-reaction={config.touchReaction}
       className={`relative overflow-hidden select-none ${className}`}
       style={{ backgroundColor: effectiveColors.background }}
     >

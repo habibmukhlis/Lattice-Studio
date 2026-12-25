@@ -16,7 +16,8 @@ import {
   PresetId,
   QUALITY_CAP_LIMITS,
   QUALITY_CAP_OPTIONS,
-  TouchMode,
+  TOUCH_MODE_OPTIONS,
+  TOUCH_REACTION_OPTIONS,
 } from '../engine/types';
 
 type RailTab = 'design' | 'style' | 'touch';
@@ -661,24 +662,62 @@ export function ControlRail({
           <section className="space-y-4">
             <div className="space-y-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6B766E]">
-                Touch Mode
+                Click / Tap Reaction
               </h3>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#EFF2EC]">
-                {(['scatter', 'repel', 'attract'] as TouchMode[]).map((mode) => (
+              <div
+                role="group"
+                aria-label="Click and tap reaction style"
+                className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#EFF2EC]"
+              >
+                {TOUCH_REACTION_OPTIONS.map((opt) => (
                   <button
-                    key={mode}
+                    key={opt.id}
                     type="button"
-                    onClick={() => onChange({ touchMode: mode })}
-                    className={`py-1.5 text-[11px] font-medium rounded-md capitalize transition-colors cursor-pointer ${
-                      config.touchMode === mode
+                    aria-pressed={config.touchReaction === opt.id}
+                    onClick={() => onChange({ touchReaction: opt.id })}
+                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      config.touchReaction === opt.id
                         ? 'bg-white text-[#19201B] shadow-xs font-semibold'
                         : 'text-[#5A645D] hover:text-[#19201B]'
                     }`}
                   >
-                    {mode}
+                    {opt.label}
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] leading-snug text-[#6B766E]">
+                {TOUCH_REACTION_OPTIONS.find((o) => o.id === config.touchReaction)?.hint}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#6B766E]">
+                Hover / Touch Mode
+              </h3>
+              <div
+                role="group"
+                aria-label="Hover and touch mode"
+                className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#EFF2EC]"
+              >
+                {TOUCH_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={config.touchMode === opt.id}
+                    onClick={() => onChange({ touchMode: opt.id })}
+                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      config.touchMode === opt.id
+                        ? 'bg-white text-[#19201B] shadow-xs font-semibold'
+                        : 'text-[#5A645D] hover:text-[#19201B]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] leading-snug text-[#6B766E]">
+                {TOUCH_MODE_OPTIONS.find((o) => o.id === config.touchMode)?.hint}
+              </p>
             </div>
 
             <div className="space-y-2">

@@ -73,7 +73,13 @@ test('all 5 presets generate bounded, non-empty particle fields', () => {
 });
 
 test('physics step reacts to touch repulsion, burst impulses, and stays finite', () => {
-  const cfg = { ...DEFAULT_CONFIG, spacing: 10, touchMode: 'scatter' as const, dispersal: 0 };
+  const cfg = {
+    ...DEFAULT_CONFIG,
+    spacing: 10,
+    touchMode: 'scatter' as const,
+    touchReaction: 'scatter' as const,
+    dispersal: 0,
+  };
   const pts = buildParticles(cfg, 300, 360);
   const pointer: PointerState = {
     active: true,
@@ -626,5 +632,186 @@ test('Dart exporter generates valid Flutter CustomPainter code for Braille and i
   assert.match(dartFile.code, /CustomPainter/);
 });
 
+test('all 5 interactive exports maintain full attribute, animation, Braille, and customField parity', () => {
+  const interactiveFormats: ExportFormat[] = ['compose', 'xml', 'html', 'react', 'dart'];
+  const fullCfg = {
+    ...DEFAULT_CONFIG,
+    preset: 'orbital-lattice' as const,
+    density: 1.85,
+    contrast: 1.45,
+    invert: true,
+    mirrorSide: 'right' as const,
+    mirrorOpacity: 0.68,
+    depth3d: 0.72,
+    tilt3d: true,
+    dotShape: 'diamond' as const,
+    dotScale: 1.12,
+    spacing: 6.5,
+    dispersal: 0.42,
+    touchRadius: 118,
+    touchStrength: 1.35,
+    touchMode: 'attract' as const,
+    touchReaction: 'ripple' as const,
+    springStiffness: 0.195,
+    waveSpeed: 1.25,
+    qualityCap: 'high' as const,
+    seed: 9182,
+    playing: true,
+  };
 
+  // 1. Procedural preset parity
+  for (const fmt of interactiveFormats) {
+    const files = generateExportFiles(fmt, fullCfg);
+    const code = files.map((f) => f.code).join('\n');
+    for (const token of [
+      '1.85',
+      '1.45',
+      'right',
+      '0.68',
+      '0.72',
+      'diamond',
+      '1.12',
+      '0.42',
+      '118',
+      '1.35',
+      'attract',
+      'ripple',
+      '0.195',
+      '1.25',
+      '24000',
+      '9182',
+      'shown',
+      'wait',
+    ]) {
+      assert.ok(code.includes(token), `Procedural ${fmt} missing "${token}"`);
+    }
+    if (fmt === 'dart') {
+      assert.match(code, /_poseOffset/);
+    } else {
+      assert.match(code, /poseOffset/);
+    }
+  }
+
+  // 2. Braille design parity
+  const activeBraille = { id: BRAILLE_DESIGNS[0].id, text: BRAILLE_DESIGNS[0].text };
+  for (const fmt of interactiveFormats) {
+    const files = generateExportFiles(fmt, fullCfg, null, activeBraille);
+    const code = files.map((f) => f.code).join('\n');
+    for (const token of [
+      '1.85',
+      '1.45',
+      'right',
+      '0.68',
+      '0.72',
+      'diamond',
+      '1.12',
+      '0.42',
+      '118',
+      '1.35',
+      'attract',
+      'ripple',
+      '0.195',
+      '24000',
+      '9182',
+      'shown',
+      'wait',
+    ]) {
+      assert.ok(code.includes(token), `Braille ${fmt} missing "${token}"`);
+    }
+    if (fmt === 'dart') {
+      assert.match(code, /_decodeFromBraille/);
+    } else {
+      assert.match(code, /fromBraille/);
+      assert.match(code, /poseDots/);
+    }
+  }
+
+  // 3. Custom drawing / uploaded image (customField) parity
+  const values = new Float32Array(64 * 64);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      values[y * 64 + x] = Math.hypot(x - 32, y - 32) < 18 ? 0.92 : 0;
+    }
+  }
+  const customField = {
+    width: 64,
+    height: 64,
+    values,
+    label: 'My Custom Mark',
+  };
+  for (const fmt of interactiveFormats) {
+    const files = generateExportFiles(fmt, fullCfg, customField, null);
+    const code = files.map((f) => f.code).join('\n');
+    assert.ok(code.includes('My Custom Mark'), `CustomField ${fmt} missing label`);
+    if (fmt === 'dart') {
+      assert.match(code, /_kCustomFieldRows/);
+    } else {
+      assert.match(code, /CUSTOM_FIELD_ROWS/);
+    }
+    assert.match(code, /mirror|right/i, `CustomField ${fmt} missing mirror handling`);
+  }
+
+  const [svgCustom] = generateExportFiles('svg', fullCfg, customField, null);
+  assert.match(svgCustom.code, /id="reflection"/);
+  assert.match(svgCustom.code, /data-mirror-side="right"/);
+});
+
+test('touch defaults match Braille wave feel and all 4 touchReaction modes behave distinctly', () => {
+  assert.equal(DEFAULT_CONFIG.touchMode, 'repel');
+  assert.equal(DEFAULT_CONFIG.touchReaction, 'wave');
+
+  // Procedural particle engine: verify all 4 reaction modes stay finite and differ from each other
+  const results: Record<string, { disp: number; heat: number; z: number }> = {};
+  for (const reaction of ['wave', 'ripple', 'pulse', 'scatter'] as const) {
+    const cfg = { ...DEFAULT_CONFIG, spacing: 10, touchReaction: reaction, waveSpeed: 0 };
+    const pts = buildParticles(cfg, 300, 360);
+    const ptr: PointerState = {
+      active: false,
+      nx: 0,
+      ny: 0,
+      vx: 0,
+      vy: 0,
+      tiltX: 0,
+      tiltY: 0,
+      burst: reaction === 'pulse' || reaction === 'scatter' ? 0.8 : 0,
+      burstX: 0,
+      burstY: 0,
+      waves:
+        reaction === 'ripple'
+          ? [
+              { x: 0, y: 0, power: 1, radius: 0.2 },
+              { x: 0, y: 0, power: 0.65, radius: -0.2 },
+            ]
+          : [{ x: 0, y: 0, power: 1, radius: 0.2 }],
+    };
+    stepParticles(pts, ptr, cfg, 300, 360, 0.02, 0, false);
+    const disp = pts.reduce((acc, p) => acc + Math.hypot(p.offsetX, p.offsetY), 0);
+    const heat = pts.reduce((acc, p) => acc + (p.heat ?? 0), 0);
+    const z = pts.reduce((acc, p) => acc + Math.abs(p.offsetZ), 0);
+    assert.ok(Number.isFinite(disp) && Number.isFinite(heat) && Number.isFinite(z));
+    assert.ok(disp > 0.01 && heat > 0.1, `Expected reaction ${reaction} to animate particles`);
+    if (reaction === 'ripple') {
+      assert.ok((ptr.waves?.[1]?.radius ?? -1) > -0.2, 'Expected delayed echo wave to advance');
+    }
+    results[reaction] = { disp, heat, z };
+  }
+  assert.notEqual(results.wave.disp, results.scatter.disp, 'Wave and scatter should differ');
+  assert.notEqual(results.wave.heat, results.pulse.heat, 'Wave and pulse heat should differ');
+
+  // Braille dot engine: verify repel/attract/scatter and all 4 wave reactions
+  const angel = BRAILLE_DESIGNS.find((d) => d.id === 'winged-angel')!;
+  for (const reaction of ['wave', 'ripple', 'pulse', 'scatter'] as const) {
+    const state = createBrailleDotState(angel.text, 'god', 1200);
+    const ptr = {
+      touching: false,
+      x: 180,
+      y: 200,
+      waves: [{ x: 180, y: 200, power: 1, radius: 40 }],
+    };
+    const keep = stepBrailleDots(state, ptr, 0.016, 0, 64, 6500, 'attract', reaction);
+    assert.equal(keep, true);
+    const maxHeat = Math.max(...state.heat);
+    assert.ok(Number.isFinite(maxHeat) && maxHeat > 0.05, `Expected Braille ${reaction} heat > 0.05`);
+  }
+});
 

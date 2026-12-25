@@ -47,7 +47,6 @@ export function buildParticles(
     rows = Math.max(16, Math.floor(safeH / step));
   }
 
-  const contrastPow = 1 / Math.max(0.4, config.contrast);
   const rawThreshold = Math.max(0.015, 0.055 - densityFactor * 0.02);
 
   // Sample the full canvas uniformly; if a dense design exceeds maxParticles,
@@ -66,8 +65,10 @@ export function buildParticles(
         const raw = evaluateDensity(config.preset, nx, ny, config.seed, customField);
         if (raw <= rawThreshold) continue;
 
-        const density = Math.pow(raw, contrastPow);
-        // Higher density preserves delicate low-contrast details; lower density thins edges cleanly
+        // Keep particle density faithful to the artwork so Particle Scale controls
+        // pure relative size while Contrast drives tonal separation and exposure at render time.
+        const density = Math.min(1, Math.max(0.001, raw));
+        // Higher density preserves delicate low-density details; lower density thins edges cleanly
         const rCull = passRng();
         const cullThresh = Math.max(0.08, 0.22 - densityFactor * 0.06);
         if (density < cullThresh && rCull > density * (3.6 + densityFactor * 1.8)) continue;
@@ -462,8 +463,11 @@ export function stepParticles(
     }
   }
   const hasWaves = Boolean(waves && waves.length > 0);
-  const waveBand = 0.2;
-  const waveForce = 11.5 * strength;
+  const reaction = config.touchReaction ?? 'wave';
+  const waveBand = reaction === 'ripple' ? 0.34 : reaction === 'pulse' ? 0.38 : 0.2;
+  const waveForce =
+    (reaction === 'pulse' ? 7.2 : reaction === 'ripple' ? 9.6 : reaction === 'scatter' ? 12.2 : 11.5) *
+    strength;
 
   // Smoothly update global 3D parallax camera tilt toward pointer (or gentle idle orbit when animation > 0)
   const targetTiltX =
@@ -566,36 +570,70 @@ export function stepParticles(
     if (hasWaves && waves) {
       for (let w = 0; w < waves.length; w++) {
         const wave = waves[w];
+        if (wave.radius < 0) continue;
         const dx = curX - wave.x;
         const dy = curY - wave.y;
         const dist = Math.hypot(dx, dy);
-        const off = Math.abs(dist - wave.radius);
+        const delta = dist - wave.radius;
+        const off = Math.abs(delta);
         if (off < waveBand && dist > 1e-4) {
-          const near = (1 - off / waveBand) * wave.power;
+          const env = (1 - off / waveBand) * wave.power;
           const ux = dx / dist;
           const uy = dy / dist;
-          ax += ux * near * waveForce;
-          ay += uy * near * waveForce;
-          az += near * 4.2 * strength;
-          const wHeat = near * 0.95;
-          if (wHeat > (p.heat ?? 0)) p.heat = wHeat;
+          if (reaction === 'ripple') {
+            const osc = Math.sin((delta / waveBand) * Math.PI * 2.5);
+            ax += ux * osc * env * waveForce;
+            ay += uy * osc * env * waveForce;
+            az += osc * env * 4.8 * strength;
+            const wHeat = env * 0.9;
+            if (wHeat > (p.heat ?? 0)) p.heat = wHeat;
+          } else if (reaction === 'pulse') {
+            ax += ux * env * waveForce;
+            ay += uy * env * waveForce;
+            az += env * 7.0 * strength;
+            const wHeat = env * 1.2;
+            if (wHeat > (p.heat ?? 0)) p.heat = wHeat;
+          } else if (reaction === 'scatter') {
+            const spread = 0.55 + p.jitter * 0.9;
+            const swirl = (p.jitter - 0.5) * 1.8;
+            ax += (ux - uy * swirl * 0.35) * env * waveForce * spread;
+            ay += (uy + ux * swirl * 0.35) * env * waveForce * spread;
+            az += env * 4.6 * strength * (p.jitter > 0.4 ? 1 : -0.5);
+            const wHeat = env * 1.0;
+            if (wHeat > (p.heat ?? 0)) p.heat = wHeat;
+          } else {
+            // Default 'wave' — exact Braille clean radial shockwave + heat shift
+            ax += ux * env * waveForce;
+            ay += uy * env * waveForce;
+            az += env * 4.2 * strength;
+            const wHeat = env * 0.95;
+            if (wHeat > (p.heat ?? 0)) p.heat = wHeat;
+          }
         }
       }
     }
 
-    if (hasBurst) {
+    if (hasBurst && (reaction === 'scatter' || reaction === 'pulse')) {
       const bx = curX - pointer.burstX;
       const by = curY - pointer.burstY;
       const bSq = bx * bx + by * by;
       if (bSq < burstRSq && bSq > 1e-6) {
         const bDist = Math.sqrt(bSq);
         const bFalloff = (1 - bDist / burstR) * pointer.burst;
-        const randSpread = 0.55 + p.jitter * 0.9;
-        const impulse = bFalloff * strength * 6.8 * randSpread;
-        p.vx += (bx / bDist) * impulse * safeDt * 18;
-        p.vy += (by / bDist) * impulse * safeDt * 18;
-        p.vz += bFalloff * strength * 5.2 * safeDt * 16;
-        if (bFalloff * 1.1 > (p.heat ?? 0)) p.heat = Math.min(1.3, bFalloff * 1.1);
+        if (reaction === 'pulse') {
+          const impulse = bFalloff * strength * 3.1;
+          p.vx += (bx / bDist) * impulse * safeDt * 14;
+          p.vy += (by / bDist) * impulse * safeDt * 14;
+          p.vz += bFalloff * strength * 6.8 * safeDt * 16;
+          if (bFalloff * 1.25 > (p.heat ?? 0)) p.heat = Math.min(1.4, bFalloff * 1.25);
+        } else {
+          const randSpread = 0.55 + p.jitter * 0.9;
+          const impulse = bFalloff * strength * 6.8 * randSpread;
+          p.vx += (bx / bDist) * impulse * safeDt * 18;
+          p.vy += (by / bDist) * impulse * safeDt * 18;
+          p.vz += bFalloff * strength * 5.2 * safeDt * 16;
+          if (bFalloff * 1.1 > (p.heat ?? 0)) p.heat = Math.min(1.3, bFalloff * 1.1);
+        }
       }
     }
 
@@ -659,34 +697,105 @@ export interface EffectiveColors {
 }
 
 /**
- * Resolves palette colors with high-contrast universal Invert polarity support.
+ * Normalizes the UI contrast slider value (neutral default 1.08 -> 1.0).
+ */
+export function computeContrastNorm(contrast = 1.08): number {
+  const safe = Number.isFinite(contrast) ? contrast : 1.08;
+  return Math.max(0.45, Math.min(1.85, safe / 1.08));
+}
+
+/**
+ * Centered photographic tonal contrast curve around midtone 0.5.
+ * Never alters particle size/geometry; higher contrast deepens darks and lifts highlights.
+ */
+export function applyContrastTone(shade: number, contrast = 1.08): number {
+  const c = computeContrastNorm(contrast);
+  const clamped = Math.min(1, Math.max(0, shade));
+  return Math.min(1, Math.max(0, (clamped - 0.5) * c + 0.5));
+}
+
+/**
+ * Computes exposure alpha multiplier for both normal and inverted polarities.
+ * Lower contrast softens exposure; higher contrast delivers crisp full-exposure punch.
+ */
+export function computeExposureAlpha(baseAlpha: number, contrast = 1.08): number {
+  const c = computeContrastNorm(contrast);
+  const gain = Math.min(1.22, Math.max(0.46, 0.94 + (c - 1.0) * 0.62));
+  return Math.min(1, Math.max(0.16, baseAlpha * gain));
+}
+
+function shiftRgbContrast(
+  rgb: [number, number, number],
+  targetRgb: [number, number, number],
+  amount: number
+): [number, number, number] {
+  return [
+    Math.min(255, Math.max(0, rgb[0] + (targetRgb[0] - rgb[0]) * amount)),
+    Math.min(255, Math.max(0, rgb[1] + (targetRgb[1] - rgb[1]) * amount)),
+    Math.min(255, Math.max(0, rgb[2] + (targetRgb[2] - rgb[2]) * amount)),
+  ];
+}
+
+/**
+ * Resolves palette colors with high-contrast universal Invert polarity AND
+ * direct contrast/exposure response in both normal and inverted modes.
  */
 export function resolveEffectiveColors(
-  config: Pick<ArtConfig, 'background' | 'dotPrimary' | 'dotSecondary'> & { invert?: boolean }
-): EffectiveColors {
-  if (!config.invert) {
-    return {
-      background: config.background,
-      dotPrimary: config.dotPrimary,
-      dotSecondary: config.dotSecondary,
-    };
+  config: Pick<ArtConfig, 'background' | 'dotPrimary' | 'dotSecondary'> & {
+    invert?: boolean;
+    contrast?: number;
   }
+): EffectiveColors {
+  let bgRgb: [number, number, number];
+  let pRgb: [number, number, number];
+  let sRgb: [number, number, number];
+
   const [rBg, gBg, bBg] = parseHexRgb(config.background);
   const [rP, gP, bP] = parseHexRgb(config.dotPrimary);
   const [rS, gS, bS] = parseHexRgb(config.dotSecondary);
-  const bgLum = (0.2126 * rBg + 0.7152 * gBg + 0.0722 * bBg) / 255;
 
-  if (bgLum >= 0.45) {
-    return {
-      background: rgbToHex(rP * 0.46 + 10, gP * 0.48 + 12, bP * 0.46 + 10),
-      dotPrimary: rgbToHex(rBg * 0.96 + 8, gBg * 0.96 + 8, bBg * 0.96 + 8),
-      dotSecondary: rgbToHex(rS * 0.55 + rBg * 0.45, gS * 0.55 + gBg * 0.45, bS * 0.55 + bBg * 0.45),
-    };
+  if (!config.invert) {
+    bgRgb = [rBg, gBg, bBg];
+    pRgb = [rP, gP, bP];
+    sRgb = [rS, gS, bS];
+  } else {
+    const bgLum = (0.2126 * rBg + 0.7152 * gBg + 0.0722 * bBg) / 255;
+    if (bgLum >= 0.45) {
+      bgRgb = [rP * 0.4 + 8, gP * 0.42 + 10, bP * 0.4 + 8];
+      pRgb = [rBg * 0.96 + 8, gBg * 0.96 + 8, bBg * 0.96 + 8];
+      sRgb = [rS * 0.56 + rBg * 0.44, gS * 0.56 + gBg * 0.44, bS * 0.56 + bBg * 0.44];
+    } else {
+      bgRgb = [rP * 0.96 + 10, gP * 0.96 + 10, bP * 0.96 + 10];
+      pRgb = [rBg * 0.8 + 6, gBg * 0.8 + 6, bBg * 0.8 + 6];
+      sRgb = [rS * 0.5 + rBg * 0.5, gS * 0.5 + gBg * 0.5, bS * 0.5 + bBg * 0.5];
+    }
   }
+
+  const cNorm = computeContrastNorm(config.contrast ?? 1.08);
+  const delta = cNorm - 1.0;
+  if (Math.abs(delta) > 0.01) {
+    const effBgLum = (0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2]) / 255;
+    const isLightBg = effBgLum >= 0.45;
+    if (delta > 0) {
+      // High contrast: push foreground exposure away from background & clarify paper/ground
+      const amt = Math.min(0.68, delta * 0.72);
+      const bgPole: [number, number, number] = isLightBg ? [255, 255, 255] : [6, 8, 7];
+      const inkPole: [number, number, number] = isLightBg ? [8, 10, 9] : [255, 255, 252];
+      bgRgb = shiftRgbContrast(bgRgb, bgPole, amt * 0.36);
+      pRgb = shiftRgbContrast(pRgb, inkPole, amt);
+      sRgb = shiftRgbContrast(sRgb, bgRgb, amt * 0.35);
+    } else {
+      // Low contrast: soften exposure by gently pulling foreground & secondary toward ground
+      const amt = Math.min(0.55, -delta * 0.82);
+      pRgb = shiftRgbContrast(pRgb, bgRgb, amt * 0.68);
+      sRgb = shiftRgbContrast(sRgb, bgRgb, amt * 0.46);
+    }
+  }
+
   return {
-    background: rgbToHex(rP * 0.96 + 10, gP * 0.96 + 10, bP * 0.96 + 10),
-    dotPrimary: rgbToHex(rBg * 0.85 + 8, gBg * 0.85 + 8, bBg * 0.85 + 8),
-    dotSecondary: rgbToHex(rS * 0.52 + rBg * 0.48, gS * 0.52 + gBg * 0.48, bS * 0.52 + bBg * 0.48),
+    background: rgbToHex(bgRgb[0], bgRgb[1], bgRgb[2]),
+    dotPrimary: rgbToHex(pRgb[0], pRgb[1], pRgb[2]),
+    dotSecondary: rgbToHex(sRgb[0], sRgb[1], sRgb[2]),
   };
 }
 
@@ -1033,7 +1142,8 @@ export function renderParticlesToCanvas(
     // Heat shifts dot shade smoothly between ink <-> accent (matching Kotlin DotArtView)
     const baseTone = p.tone ?? p.tintMix * 0.72;
     const warmth = Math.min(1, heat);
-    const shade = baseTone + (1 - 2 * baseTone) * warmth;
+    const rawShade = baseTone + (1 - 2 * baseTone) * warmth;
+    const shade = applyContrastTone(rawShade, config.contrast);
     const sIdx = Math.min(SHADE_BUCKETS - 1, Math.max(0, Math.round(shade * (SHADE_BUCKETS - 1))));
     bucketLists[sIdx].push(i);
 
@@ -1085,7 +1195,8 @@ export function renderParticlesToCanvas(
 
     ctx.fillStyle = colorStr;
     ctx.strokeStyle = colorStr;
-    ctx.globalAlpha = (dispersal > 0.5 ? 0.8 : 0.9) * (s >= 8 ? 0.98 : 0.9);
+    const bucketExposure = (dispersal > 0.5 ? 0.8 : 0.92) * (s >= 8 ? 1.0 : 0.92);
+    ctx.globalAlpha = computeExposureAlpha(bucketExposure, config.contrast);
     ctx.lineWidth = Math.max(0.8, baseRadius * (shape === 'line' ? 0.46 : 0.36));
 
     ctx.beginPath();

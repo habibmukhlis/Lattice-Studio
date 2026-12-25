@@ -1,6 +1,7 @@
 import { getBrailleSceneSpec, resolveBrailleSceneId } from '../engine/brailleDotEngine';
 import { resolveEffectiveColors } from '../engine/particles';
 import { ArtConfig, ExportFile, PresetId } from '../engine/types';
+import { getExportMaxParticles } from './exportHelpers';
 
 function toPascal(id: string): string {
   return id
@@ -569,6 +570,7 @@ export function generateBrailleDartFiles(
   const name = `${toPascal(braille.id)}DotCanvas`;
   const colors = resolveEffectiveColors(config);
   const rawArt = escapeDartRaw(braille.text);
+  const maxParticles = getExportMaxParticles(config);
 
   const code = `import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -584,11 +586,23 @@ class ${name} extends StatefulWidget {
     super.key,
     this.dotShape = '${config.dotShape}',
     this.dotScale = ${config.dotScale.toFixed(2)},
+    this.density = ${config.density.toFixed(2)},
+    this.contrast = ${config.contrast.toFixed(2)},
     this.invert = ${config.invert ? 'true' : 'false'},
     this.mirrorSide = '${config.mirrorSide}',
     this.mirrorOpacity = ${config.mirrorOpacity.toFixed(2)},
-    this.waveSpeed = ${config.waveSpeed.toFixed(2)},
+    this.depth3d = ${config.depth3d.toFixed(2)},
+    this.tilt3d = ${config.tilt3d ? 'true' : 'false'},
+    this.dispersal = ${config.dispersal.toFixed(2)},
     this.touchRadius = ${config.touchRadius.toFixed(1)},
+    this.touchStrength = ${config.touchStrength.toFixed(2)},
+    this.touchMode = '${config.touchMode}',
+    this.touchReaction = '${config.touchReaction}',
+    this.springStiffness = ${config.springStiffness.toFixed(3)},
+    this.waveSpeed = ${config.waveSpeed.toFixed(2)},
+    this.maxParticles = ${maxParticles},
+    this.seed = ${config.seed},
+    this.playing = ${config.playing ? 'true' : 'false'},
     this.backgroundColor = const ${hexToDartColor(colors.background)},
     this.dotPrimary = const ${hexToDartColor(colors.dotPrimary)},
     this.dotSecondary = const ${hexToDartColor(colors.dotSecondary)},
@@ -596,11 +610,23 @@ class ${name} extends StatefulWidget {
 
   final String dotShape;
   final double dotScale;
+  final double density;
+  final double contrast;
   final bool invert;
   final String mirrorSide;
   final double mirrorOpacity;
-  final double waveSpeed;
+  final double depth3d;
+  final bool tilt3d;
+  final double dispersal;
   final double touchRadius;
+  final double touchStrength;
+  final String touchMode;
+  final String touchReaction;
+  final double springStiffness;
+  final double waveSpeed;
+  final int maxParticles;
+  final int seed;
+  final bool playing;
   final Color backgroundColor;
   final Color dotPrimary;
   final Color dotSecondary;
@@ -610,11 +636,16 @@ class ${name} extends StatefulWidget {
 }
 
 class _BrailleDot {
-  _BrailleDot(this.bx, this.by, this.normX, this.normY);
+  _BrailleDot(this.bx, this.by, this.normX, this.normY, this.scatterX, this.scatterY, this.wait, this.jitter);
   final double bx;
   final double by;
   final double normX;
   final double normY;
+  final double scatterX;
+  final double scatterY;
+  double wait;
+  final double jitter;
+  double shown = 0.0;
   double ox = 0.0;
   double oy = 0.0;
   double vx = 0.0;
@@ -629,7 +660,7 @@ class _TapWave {
   double radius;
 }
 
-List<_BrailleDot> _decodeFromBraille(String art) {
+List<_BrailleDot> _decodeFromBraille(String art, {int maxParticles = ${maxParticles}, int seed = ${config.seed}}) {
   const bxOffsets = [0, 0, 0, 1, 1, 1, 0, 1];
   const byOffsets = [0, 1, 2, 0, 1, 2, 3, 3];
   final lines = art.replaceAll('\\r\\n', '\\n').split('\\n');
@@ -655,27 +686,41 @@ List<_BrailleDot> _decodeFromBraille(String art) {
     }
   }
 
+  final rng = math.Random(seed);
+  final stride = math.max(1, (rawPts.length / math.max(100, maxParticles)).ceil());
   final out = <_BrailleDot>[];
-  for (final pt in rawPts) {
-    out.add(_BrailleDot(
-      (pt.dx / maxX) * 320.0 + 20.0,
-      (pt.dy / maxY) * 380.0 + 24.0,
+  for (var i = 0; i < rawPts.length; i += stride) {
+    final pt = rawPts[i];
+    final bx = (pt.dx / maxX) * 320.0 + 20.0;
+    final by = (pt.dy / maxY) * 380.0 + 24.0;
+    final jitter = rng.nextDouble();
+    final dNorm = math.sqrt((bx - 180.0) * (bx - 180.0) + (by - 215.0) * (by - 215.0)) / 220.0;
+    final dot = _BrailleDot(
+      bx,
+      by,
       pt.dx / maxX,
       pt.dy / maxY,
-    ));
+      (rng.nextDouble() * 2.0 - 1.0) * 32.0,
+      (rng.nextDouble() * 2.0 - 1.0) * 32.0,
+      dNorm * 0.28 + jitter * 0.16,
+      jitter,
+    )..oy = 16.0 * (0.4 + jitter * 0.6);
+    out.add(dot);
   }
   return out;
 }
 
 class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
   late final AnimationController _ticker;
-  late final List<_BrailleDot> _dots = _decodeFromBraille(_kBrailleArt);
+  late List<_BrailleDot> _dots = _decodeFromBraille(_kBrailleArt, maxParticles: widget.maxParticles, seed: widget.seed);
   final List<_TapWave> _waves = [];
   double _elapsed = 0.0;
   double _lastUs = 0.0;
   bool _touching = false;
   double _tx = 180.0;
   double _ty = 215.0;
+  double _tiltX = 0.0;
+  double _tiltY = 0.0;
 
   @override
   void initState() {
@@ -683,6 +728,14 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
     _ticker = AnimationController(vsync: this, duration: const Duration(seconds: 60))
       ..addListener(_step)
       ..repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant ${name} oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.maxParticles != widget.maxParticles || oldWidget.seed != widget.seed) {
+      _dots = _decodeFromBraille(_kBrailleArt, maxParticles: widget.maxParticles, seed: widget.seed);
+    }
   }
 
   @override
@@ -695,22 +748,36 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
     final nowUs = (_ticker.lastElapsedDuration?.inMicroseconds ?? 0).toDouble();
     final dt = _lastUs == 0.0 ? 0.016 : ((nowUs - _lastUs) / 1e6).clamp(0.001, 0.04);
     _lastUs = nowUs;
-    final animAmp = (widget.waveSpeed * 0.5).clamp(0.0, 1.0);
+    final animAmp = widget.playing ? (widget.waveSpeed * 0.5).clamp(0.0, 1.0) : 0.0;
     if (animAmp > 0.0) _elapsed += dt;
+
+    final ttX = widget.tilt3d && _touching ? ((_tx / 360.0) * 2.0 - 1.0) * 0.34 * widget.depth3d : 0.0;
+    final ttY = widget.tilt3d && _touching ? ((_ty / 430.0) * 2.0 - 1.0) * 0.34 * widget.depth3d : 0.0;
+    _tiltX += (ttX - _tiltX) * math.min(1.0, dt * 6.0);
+    _tiltY += (ttY - _tiltY) * math.min(1.0, dt * 6.0);
 
     for (var i = _waves.length - 1; i >= 0; i--) {
       _waves[i].radius += 220.0 * dt;
       if (_waves[i].radius > 440.0) _waves.removeAt(i);
     }
 
-    final touchR = (widget.touchRadius * 0.58).clamp(36.0, 120.0);
+    final touchR = (widget.touchRadius * 0.58).clamp(32.0, 140.0);
+    final stiffScale = (widget.springStiffness / 0.14).clamp(0.4, 2.4);
+    final modeSign = widget.touchMode == 'attract' ? -0.75 : 1.0;
     final damp = math.exp(-5.4 * dt);
     final cool = math.exp(-2.8 * dt);
 
     for (final d in _dots) {
+      if (d.wait > 0.0) {
+        d.wait = math.max(0.0, d.wait - dt);
+      } else {
+        d.shown = math.min(1.0, d.shown + dt * 3.2);
+      }
       d.heat *= cool;
-      var ax = -d.ox * 18.0;
-      var ay = -d.oy * 18.0;
+      final tx = d.scatterX * widget.dispersal;
+      final ty = d.scatterY * widget.dispersal;
+      var ax = (tx - d.ox) * 18.0 * stiffScale;
+      var ay = (ty - d.oy) * 18.0 * stiffScale;
       final cx = d.bx + d.ox;
       final cy = d.by + d.oy;
 
@@ -720,22 +787,30 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
         final dist = math.sqrt(dx * dx + dy * dy);
         if (dist < touchR && dist > 0.5) {
           final f = (1.0 - dist / touchR);
-          ax += (dx / dist) * f * f * 4800.0;
-          ay += (dy / dist) * f * f * 4800.0;
+          final swirl = widget.touchMode == 'scatter' ? (d.jitter - 0.5) * 2.2 : 0.0;
+          final push = f * f * 4800.0 * widget.touchStrength * modeSign;
+          ax += (dx / dist - (dy / dist) * swirl * 0.45) * push;
+          ay += (dy / dist + (dx / dist) * swirl * 0.45) * push;
           if (f > d.heat) d.heat = f;
         }
       }
 
+      final wBand = widget.touchReaction == 'ripple' ? 52.0 : widget.touchReaction == 'pulse' ? 64.0 : 28.0;
+      final wForce = widget.touchReaction == 'pulse' ? 1900.0 : widget.touchReaction == 'ripple' ? 2500.0 : widget.touchReaction == 'scatter' ? 3200.0 : 2800.0;
       for (final w in _waves) {
+        if (w.radius < 0.0) continue;
         final dx = cx - w.x;
         final dy = cy - w.y;
         final dist = math.sqrt(dx * dx + dy * dy);
-        final off = (dist - w.radius).abs();
-        if (off < 28.0 && dist > 0.5) {
-          final near = 1.0 - off / 28.0;
-          ax += (dx / dist) * near * 2800.0;
-          ay += (dy / dist) * near * 2800.0;
-          if (near > d.heat) d.heat = near;
+        final delta = dist - w.radius;
+        final off = delta.abs();
+        if (off < wBand && dist > 0.5) {
+          final near = 1.0 - off / wBand;
+          final mod = widget.touchReaction == 'ripple' ? math.sin((delta / wBand) * math.pi * 2.5) : widget.touchReaction == 'scatter' ? 0.55 + d.jitter * 0.9 : 1.0;
+          ax += (dx / dist) * near * mod * wForce * widget.touchStrength;
+          ay += (dy / dist) * near * mod * wForce * widget.touchStrength;
+          final wh = near * (widget.touchReaction == 'pulse' ? 1.2 : 0.95);
+          if (wh > d.heat) d.heat = wh;
         }
       }
 
@@ -749,17 +824,25 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
   }
 
   void _toLogical(Offset local, Size size, {bool wave = false}) {
-    final w = widget.mirrorSide == 'left' || widget.mirrorSide == 'right' ? size.width * 0.56 : size.width;
-    final h = widget.mirrorSide == 'top' || widget.mirrorSide == 'bottom' ? size.height * 0.62 : size.height;
+    final isVert = widget.mirrorSide == 'left' || widget.mirrorSide == 'right';
+    final isHoriz = widget.mirrorSide == 'top' || widget.mirrorSide == 'bottom';
+    final w = isVert ? size.width * 0.56 : size.width;
+    final h = isHoriz ? size.height * 0.62 : size.height;
     final scale = math.min(w / 360.0, h / 430.0);
-    final ox = (size.width - 360.0 * scale) * 0.5;
-    final oy = (size.height - 430.0 * scale) * 0.5;
+    final ox = widget.mirrorSide == 'right' ? 0.0 : widget.mirrorSide == 'left' ? size.width - 360.0 * scale : (size.width - 360.0 * scale) * 0.5;
+    final oy = widget.mirrorSide == 'bottom' ? 0.0 : widget.mirrorSide == 'top' ? size.height - 430.0 * scale : (size.height - 430.0 * scale) * 0.5;
     _tx = (local.dx - ox) / math.max(0.01, scale);
     _ty = (local.dy - oy) / math.max(0.01, scale);
     _touching = true;
     if (wave) {
-      if (_waves.length >= 4) _waves.removeAt(0);
-      _waves.add(_TapWave(_tx, _ty));
+      if (widget.touchReaction == 'ripple') {
+        while (_waves.length > 2) _waves.removeAt(0);
+        _waves.add(_TapWave(_tx, _ty, radius: 0.0));
+        _waves.add(_TapWave(_tx, _ty, radius: -110.0));
+      } else {
+        if (_waves.length >= 4) _waves.removeAt(0);
+        _waves.add(_TapWave(_tx, _ty));
+      }
     }
   }
 
@@ -778,9 +861,13 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
             painter: _${name}Painter(
               dots: _dots,
               elapsed: _elapsed,
+              tiltX: _tiltX,
+              tiltY: _tiltY,
               waveSpeed: widget.waveSpeed,
               dotShape: widget.dotShape,
               dotScale: widget.dotScale,
+              density: widget.density,
+              contrast: widget.contrast,
               mirrorSide: widget.mirrorSide,
               mirrorOpacity: widget.mirrorOpacity,
               backgroundColor: widget.backgroundColor,
@@ -798,9 +885,13 @@ class _${name}Painter extends CustomPainter {
   _${name}Painter({
     required this.dots,
     required this.elapsed,
+    required this.tiltX,
+    required this.tiltY,
     required this.waveSpeed,
     required this.dotShape,
     required this.dotScale,
+    required this.density,
+    required this.contrast,
     required this.mirrorSide,
     required this.mirrorOpacity,
     required this.backgroundColor,
@@ -810,14 +901,89 @@ class _${name}Painter extends CustomPainter {
 
   final List<_BrailleDot> dots;
   final double elapsed;
+  final double tiltX;
+  final double tiltY;
   final double waveSpeed;
   final String dotShape;
   final double dotScale;
+  final double density;
+  final double contrast;
   final String mirrorSide;
   final double mirrorOpacity;
   final Color backgroundColor;
   final Color dotPrimary;
   final Color dotSecondary;
+
+  void _drawShape(Canvas canvas, Offset center, double size, Paint paint) {
+    final r = size * 0.5;
+    switch (dotShape) {
+      case 'circle':
+        canvas.drawCircle(center, r, paint);
+        break;
+      case 'diamond':
+        final k = r * 1.18;
+        final path = Path()
+          ..moveTo(center.dx, center.dy - k)
+          ..lineTo(center.dx + k, center.dy)
+          ..lineTo(center.dx, center.dy + k)
+          ..lineTo(center.dx - k, center.dy)
+          ..close();
+        canvas.drawPath(path, paint);
+        break;
+      case 'triangle':
+        final k = r * 1.24;
+        final path = Path()
+          ..moveTo(center.dx, center.dy - k)
+          ..lineTo(center.dx + k * 0.92, center.dy + k * 0.72)
+          ..lineTo(center.dx - k * 0.92, center.dy + k * 0.72)
+          ..close();
+        canvas.drawPath(path, paint);
+        break;
+      case 'ring':
+        final stroke = Paint()
+          ..color = paint.color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(0.75, r * 0.38);
+        canvas.drawCircle(center, math.max(0.8, r * 1.05), stroke);
+        break;
+      case 'cross':
+        final a = r * 1.18;
+        final stroke = Paint()
+          ..color = paint.color
+          ..strokeWidth = math.max(0.75, r * 0.38)
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(Offset(center.dx - a, center.dy), Offset(center.dx + a, center.dy), stroke);
+        canvas.drawLine(Offset(center.dx, center.dy - a), Offset(center.dx, center.dy + a), stroke);
+        break;
+      case 'line':
+        final len = r * 1.45;
+        final stroke = Paint()
+          ..color = paint.color
+          ..strokeWidth = math.max(0.8, r * 0.44)
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(Offset(center.dx - len * 0.7, center.dy + len * 0.7), Offset(center.dx + len * 0.7, center.dy - len * 0.7), stroke);
+        break;
+      case 'star':
+        final o = r * 1.28;
+        final inn = r * 0.42;
+        final path = Path()
+          ..moveTo(center.dx, center.dy - o)
+          ..lineTo(center.dx + inn * 0.75, center.dy - inn * 0.75)
+          ..lineTo(center.dx + o, center.dy)
+          ..lineTo(center.dx + inn * 0.75, center.dy + inn * 0.75)
+          ..lineTo(center.dx, center.dy + o)
+          ..lineTo(center.dx - inn * 0.75, center.dy + inn * 0.75)
+          ..lineTo(center.dx - o, center.dy)
+          ..lineTo(center.dx - inn * 0.75, center.dy - inn * 0.75)
+          ..close();
+        canvas.drawPath(path, paint);
+        break;
+      case 'square':
+      default:
+        canvas.drawRect(Rect.fromCenter(center: center, width: size, height: size), paint);
+        break;
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -829,20 +995,23 @@ class _${name}Painter extends CustomPainter {
     final scale = math.min(boxW / 360.0, boxH / 430.0);
     final originX = mirrorSide == 'right' ? 0.0 : mirrorSide == 'left' ? size.width - 360.0 * scale : (size.width - 360.0 * scale) * 0.5;
     final originY = mirrorSide == 'bottom' ? 0.0 : mirrorSide == 'top' ? size.height - 430.0 * scale : (size.height - 430.0 * scale) * 0.5;
-    final s = math.max(1.2, 3.1 * dotScale * scale);
+    final densityGain = (0.7 + 0.3 * density).clamp(0.6, 1.45);
+    final s = math.max(1.05, 3.1 * (dotScale / 0.82).clamp(0.55, 1.6) * scale * math.pow(densityGain, -0.25));
     final animAmp = (waveSpeed * 0.5).clamp(0.0, 1.0);
+    final contrastPow = 1.0 / math.max(0.4, contrast);
     final paint = Paint()..isAntiAlias = true;
 
     for (final d in dots) {
+      if (d.shown <= 0.01) continue;
       final breath = animAmp > 0 ? math.sin(elapsed * 2.0 + d.normY * 4.0) * 1.1 * animAmp : 0.0;
-      final cx = originX + (d.bx + d.ox + breath) * scale;
-      final cy = originY + (d.by + d.oy) * scale;
-      paint.color = Color.lerp(dotPrimary, dotSecondary, d.heat.clamp(0.0, 1.0))!;
-      if (dotShape == 'circle') {
-        canvas.drawCircle(Offset(cx, cy), s * 0.5, paint);
-      } else {
-        canvas.drawRect(Rect.fromCenter(center: Offset(cx, cy), width: s, height: s), paint);
-      }
+      final lx = d.bx + d.ox + breath + (d.by - 215.0) * tiltX * 0.08;
+      final ly = d.by + d.oy + (d.bx - 180.0) * tiltY * 0.08;
+      final cx = originX + lx * scale;
+      final cy = originY + ly * scale;
+      final shade = math.pow(d.heat.clamp(0.0, 1.0), contrastPow).toDouble().clamp(0.0, 1.0);
+      final dotSz = s * (0.45 + 0.55 * d.shown);
+      paint.color = Color.lerp(dotPrimary, dotSecondary, shade)!.withValues(alpha: d.shown);
+      _drawShape(canvas, Offset(cx, cy), dotSz, paint);
 
       if (mirrorSide != 'off') {
         var mx = cx;
@@ -869,14 +1038,10 @@ class _${name}Painter extends CustomPainter {
           mx = seam - 4.0 - dist * 0.78;
           fade = (1.0 - dist / math.max(1.0, boxW)).clamp(0.0, 1.0);
         }
-        final ma = mirrorOpacity * fade * 0.85;
+        final ma = d.shown * mirrorOpacity * fade * 0.85;
         if (ma > 0.04) {
           paint.color = paint.color.withValues(alpha: ma);
-          if (dotShape == 'circle') {
-            canvas.drawCircle(Offset(mx, my), s * 0.46, paint);
-          } else {
-            canvas.drawRect(Rect.fromCenter(center: Offset(mx, my), width: s * 0.92, height: s * 0.92), paint);
-          }
+          _drawShape(canvas, Offset(mx, my), dotSz * 0.92, paint);
         }
       }
     }
