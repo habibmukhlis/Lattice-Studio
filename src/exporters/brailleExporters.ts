@@ -8,9 +8,15 @@ import {
   poseBrailleDots,
   resolveBrailleSceneId,
 } from '../engine/brailleDotEngine';
-import { getMirrorLayout, mixHexRgb, resolveEffectiveColors } from '../engine/particles';
+import { applyContrastTone, computeExposureAlpha, getMirrorLayout, mixHexRgb, resolveEffectiveColors } from '../engine/particles';
 import { ArtConfig, ExportFile } from '../engine/types';
-import { getExportMaxParticles } from './exportHelpers';
+import {
+  getExportMaxParticles,
+  getSvgMaxParticles,
+  jsColorContrastHelpers,
+  kotlinColorContrastHelpers,
+  renderSvgShapeNode,
+} from './exportHelpers';
 
 function kotlinComposeDrawShapeFn(): string {
   return `private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBrailleDot(
@@ -429,10 +435,9 @@ export function generateBrailleComposeFiles(
   const name = toPascalFromSlug(braille.id);
   const sceneId = resolveBrailleSceneId(braille.id);
   const spec = getBrailleSceneSpec(sceneId);
-  const colors = resolveEffectiveColors(config);
-  const bg = hexToKotlinColor(colors.background);
-  const primary = hexToKotlinColor(colors.dotPrimary);
-  const secondary = hexToKotlinColor(colors.dotSecondary);
+  const bg = hexToKotlinColor(config.background);
+  const primary = hexToKotlinColor(config.dotPrimary);
+  const secondary = hexToKotlinColor(config.dotSecondary);
   const safeArt = escapeKotlinRawString(braille.text);
   const maxParticles = getExportMaxParticles(config);
 
@@ -485,6 +490,9 @@ fun ${name}BrailleCanvas(
     animationAmount: Int = ${Math.round(config.waveSpeed * 50)}, // 0 = still, 1..100 = ambient motion
     playing: Boolean = ${config.playing}
 ) {
+    val (effBg, effPrimary, effSecondary) = remember(backgroundColor, dotPrimary, dotSecondary, invert, contrast) {
+        resolveEffectiveColors(backgroundColor, dotPrimary, dotSecondary, invert, contrast)
+    }
     val shape = remember(maxParticles) { BrailleShape.fromBraille(${name.toUpperCase()}_BRAILLE_TXT, maxParticles) }
     val count = shape.count
     val cell = remember(shape) { min(336f / max(1f, shape.width), 404f / max(1f, shape.height)).coerceAtMost(${spec.cell.toFixed(2)}f) }
@@ -545,7 +553,7 @@ fun ${name}BrailleCanvas(
                 val subDt = dt * 0.5f
                 val cooling = exp(-2.6f * subDt)
                 val touchR = (touchRadius * 0.58f).coerceIn(32f, 140f)
-                val stiffScale = (springStiffness / 0.14f).coerceIn(0.4f, 2.4f)
+                val stiffScale = sqrt((springStiffness / 0.08f).coerceAtLeast(0.05f)).coerceIn(0.45f, 2.2f)
                 val modeSign = if (touchMode == "attract") -0.75f else 1f
                 repeat(2) {
                     waves.indices.reversed().forEach { w ->
@@ -607,8 +615,8 @@ fun ${name}BrailleCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .background(backgroundColor)
-            .pointerInput(mirrorSide) {
+            .background(effBg)
+            .pointerInput(mirrorSide, touchReaction) {
                 detectTapGestures { pos ->
                     val isV = mirrorSide == "left" || mirrorSide == "right"
                     val isH = mirrorSide == "top" || mirrorSide == "bottom"
@@ -665,24 +673,32 @@ fun ${name}BrailleCanvas(
         val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
         val ox = when (mirrorSide) { "right" -> 0f; "left" -> size.width - ${BRAILLE_CANVAS_W}f * s; else -> (size.width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
         val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> size.height - ${BRAILLE_CANVAS_H}f * s; else -> (size.height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
-        val densityGain = (0.7f + 0.3f * densityScale).coerceIn(0.6f, 1.45f)
-        val dotSize = max(1.05f, cell * 0.78f * s * (dotScale / 0.82f).coerceIn(0.55f, 1.6f) * (1f / densityGain.pow(0.25f)))
-        val contrastPow = 1f / contrast.coerceAtLeast(0.4f)
+        val scaleFactor = (dotScale / 0.78f).coerceIn(0.42f, 1.55f)
+        val dotSize = (cell * 0.78f * s * scaleFactor).coerceIn(0.45f, cell * 1.22f * s)
+        val dFactor = densityScale.coerceIn(0.18f, 2.4f)
+        val extraFrac = if (dFactor > 1.02f) ((dFactor - 1f) / 1.4f).coerceIn(0f, 1f) else 0f
 
         for (i in 0 until count) {
             val reveal = shown[i]
             if (reveal <= 0.01f) continue
+            if (dFactor < 0.995f && quirk[i] > dFactor) continue
             val warmth = min(1f, heat[i])
             val shadeRaw = (tone[i] + (1f - 2f * tone[i]) * warmth).coerceIn(0f, 1f)
-            val shade = shadeRaw.pow(contrastPow).coerceIn(0f, 1f)
-            val tint = lerp(dotPrimary, dotSecondary, shade)
-            val lx = baseX[i] + offX[i] + (baseY[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f
-            val ly = baseY[i] + offY[i] + (baseX[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f
-            val cx = ox + lx * s
-            val cy = oy + ly * s
-            val d = dotSize * (1f + min(0.4f, warmth * 0.28f)) * (0.45f + 0.55f * reveal)
-            val a = (alpha[i] * reveal).coerceIn(0f, 1f)
+            val shade = applyContrastTone(shadeRaw, contrast)
+            val tint = lerp(effPrimary, effSecondary, shade)
+            val zNorm = ((tone[i] - 0.5f) * 0.7f + (quirk[i] - 0.5f) * 0.35f) * depth3d
+            val persp = if (depth3d > 0.01f) 3.15f / max(1.2f, 3.15f - zNorm * 0.55f) else 1f
+            val lx = baseX[i] + offX[i] + (baseY[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f + tiltX * zNorm * 26f
+            val ly = baseY[i] + offY[i] + (baseX[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f + tiltY * zNorm * 26f
+            val cx = ox + (${BRAILLE_CANVAS_W * 0.5}f + (lx - ${BRAILLE_CANVAS_W * 0.5}f) * persp) * s
+            val cy = oy + (${BRAILLE_CANVAS_H * 0.5}f + (ly - ${BRAILLE_CANVAS_H * 0.5}f) * persp) * s
+            val d = dotSize * persp * (0.86f + zNorm * 0.28f) * (1f + min(0.4f, warmth * 0.28f)) * (0.45f + 0.55f * reveal)
+            val a = computeExposureAlpha(alpha[i] * reveal, contrast, dotScale)
             drawBrailleDot(dotShape, cx, cy, d, tint, a)
+            if (extraFrac > 0f && quirk[i] < extraFrac) {
+                val sd = if (i % 2 == 0) 1f else -1f
+                drawBrailleDot(dotShape, cx + sd * cell * s * 0.42f, cy - sd * cell * s * 0.42f, d * 0.76f, tint, min(1f, a * 0.85f))
+            }
 
             if (mirrorSide != "off") {
                 var mx = cx; var my = cy; var fade = 1f
@@ -692,12 +708,14 @@ fun ${name}BrailleCanvas(
                     "right" -> { val seam = size.width * 0.56f; val dist = max(0f, seam - cx); mx = seam + 4f + dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
                     else -> { val seam = size.width * 0.44f; val dist = max(0f, cx - seam); mx = seam - 4f - dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
                 }
-                val ma = a * mirrorOpacity * fade * 0.85f
+                val ma = min(0.95f, computeExposureAlpha(alpha[i] * reveal * mirrorOpacity * fade * 0.86f, contrast, dotScale))
                 if (ma > 0.04f) drawBrailleDot(dotShape, mx, my, d * 0.92f, tint, ma)
             }
         }
     }
 }
+
+${kotlinColorContrastHelpers(true)}
 
 ${kotlinComposeDrawShapeFn()}
 
@@ -764,8 +782,9 @@ export function generateBrailleXmlFiles(
   const spec = getBrailleSceneSpec(sceneId);
   const colors = resolveEffectiveColors(config);
   const bg = hexToXmlColor(colors.background);
-  const primary = hexToXmlColor(colors.dotPrimary);
-  const secondary = hexToXmlColor(colors.dotSecondary);
+  const rawBg = hexToXmlColor(config.background);
+  const primary = hexToXmlColor(config.dotPrimary);
+  const secondary = hexToXmlColor(config.dotSecondary);
   const safeArt = escapeKotlinRawString(braille.text);
   const maxParticles = getExportMaxParticles(config);
 
@@ -874,7 +893,6 @@ import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import androidx.core.graphics.ColorUtils
 import kotlin.math.*
 import kotlin.random.Random
 
@@ -908,6 +926,9 @@ class ${name}DotView @JvmOverloads constructor(
     var maxParticles: Int = ${maxParticles}
     var artSeed: Int = ${config.seed}
     var animationAmount: Int = ${Math.round(config.waveSpeed * 50)}
+    var backgroundColorValue: Int = Color.parseColor("${rawBg}")
+    var dotPrimaryColor: Int = Color.parseColor("${primary}")
+    var dotSecondaryColor: Int = Color.parseColor("${secondary}")
 
     private val shape = BrailleShape.fromBraille(BRAILLE_TXT, maxParticles)
     private val count = shape.count
@@ -926,9 +947,6 @@ class ${name}DotView @JvmOverloads constructor(
     private val scatterY = Random(artSeed + 31).let { r -> FloatArray(count) { (r.nextFloat() * 2f - 1f) * 32f } }
     private val waves = ArrayList<Wave>()
 
-    private val shades = IntArray(16) {
-        ColorUtils.blendARGB(Color.parseColor("${primary}"), Color.parseColor("${secondary}"), it / 15f)
-    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val scratchPath = Path()
 
@@ -1026,6 +1044,9 @@ class ${name}DotView @JvmOverloads constructor(
         tiltY += (tTargetY - tiltY) * min(1f, dt * 6f)
 
         val stillRevealing = step(dt / 2f) or step(dt / 2f)
+        val effColors = resolveEffectiveColors(backgroundColorValue, dotPrimaryColor, dotSecondaryColor, invert, contrast)
+        val effBg = effColors[0]; val effPrimary = effColors[1]; val effSecondary = effColors[2]
+        canvas.drawColor(effBg)
 
         val isV = mirrorSide == "left" || mirrorSide == "right"
         val isH = mirrorSide == "top" || mirrorSide == "bottom"
@@ -1034,23 +1055,33 @@ class ${name}DotView @JvmOverloads constructor(
         val s = min(bw / ${BRAILLE_CANVAS_W}f, bh / ${BRAILLE_CANVAS_H}f)
         val ox = when (mirrorSide) { "right" -> 0f; "left" -> width - ${BRAILLE_CANVAS_W}f * s; else -> (width - ${BRAILLE_CANVAS_W}f * s) * 0.5f }
         val oy = when (mirrorSide) { "bottom" -> 0f; "top" -> height - ${BRAILLE_CANVAS_H}f * s; else -> (height - ${BRAILLE_CANVAS_H}f * s) * 0.5f }
-        val densityGain = (0.7f + 0.3f * densityScale).coerceIn(0.6f, 1.45f)
-        val d = max(1.05f, cell * 0.78f * s * (dotScale / 0.82f).coerceIn(0.55f, 1.6f) * (1f / densityGain.pow(0.25f)))
-        val contrastPow = 1f / contrast.coerceAtLeast(0.4f)
+        val scaleFactor = (dotScale / 0.78f).coerceIn(0.42f, 1.55f)
+        val d = (cell * 0.78f * s * scaleFactor).coerceIn(0.45f, cell * 1.22f * s)
+        val dFactor = densityScale.coerceIn(0.18f, 2.4f)
+        val extraFrac = if (dFactor > 1.02f) ((dFactor - 1f) / 1.4f).coerceIn(0f, 1f) else 0f
 
         for (i in 0 until count) {
             val reveal = shown[i]
             if (reveal <= 0.01f) continue
+            if (dFactor < 0.995f && quirk[i] > dFactor) continue
             val w = min(1f, heat[i])
-            val shade = (tone[i] + (1f - 2f * tone[i]) * w).coerceIn(0f, 1f).pow(contrastPow).coerceIn(0f, 1f)
-            paint.color = shades[(shade * 15).toInt().coerceIn(0, 15)]
-            val baseA = (alpha[i] * reveal).coerceIn(0f, 1f)
+            val shade = applyContrastTone((tone[i] + (1f - 2f * tone[i]) * w).coerceIn(0f, 1f), contrast)
+            paint.color = mixArgb(effPrimary, effSecondary, shade)
+            val baseA = computeExposureAlpha(alpha[i] * reveal, contrast, dotScale)
             paint.alpha = (baseA * 255f).toInt().coerceIn(0, 255)
-            val lx = bx[i] + offX[i] + (by[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f
-            val ly = by[i] + offY[i] + (bx[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f
-            val cx = ox + lx * s; val cy = oy + ly * s
-            val sz = d * (1f + min(0.4f, w * 0.28f)) * (0.45f + 0.55f * reveal)
+            val zNorm = ((tone[i] - 0.5f) * 0.7f + (quirk[i] - 0.5f) * 0.35f) * depth3d
+            val persp = if (depth3d > 0.01f) 3.15f / max(1.2f, 3.15f - zNorm * 0.55f) else 1f
+            val lx = bx[i] + offX[i] + (by[i] - ${BRAILLE_CANVAS_H * 0.5}f) * tiltX * 0.08f + tiltX * zNorm * 26f
+            val ly = by[i] + offY[i] + (bx[i] - ${BRAILLE_CANVAS_W * 0.5}f) * tiltY * 0.08f + tiltY * zNorm * 26f
+            val cx = ox + (${BRAILLE_CANVAS_W * 0.5}f + (lx - ${BRAILLE_CANVAS_W * 0.5}f) * persp) * s
+            val cy = oy + (${BRAILLE_CANVAS_H * 0.5}f + (ly - ${BRAILLE_CANVAS_H * 0.5}f) * persp) * s
+            val sz = d * persp * (0.86f + zNorm * 0.28f) * (1f + min(0.4f, w * 0.28f)) * (0.45f + 0.55f * reveal)
             drawDot(canvas, cx, cy, sz)
+            if (extraFrac > 0f && quirk[i] < extraFrac) {
+                val sd = if (i % 2 == 0) 1f else -1f
+                paint.alpha = (min(1f, baseA * 0.85f) * 255f).toInt().coerceIn(0, 255)
+                drawDot(canvas, cx + sd * cell * s * 0.42f, cy - sd * cell * s * 0.42f, sz * 0.76f)
+            }
 
             if (mirrorSide != "off") {
                 var mx = cx; var my = cy; var fade = 1f
@@ -1060,7 +1091,7 @@ class ${name}DotView @JvmOverloads constructor(
                     "right" -> { val seam = width * 0.56f; val dist = max(0f, seam - cx); mx = seam + 4f + dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
                     else -> { val seam = width * 0.44f; val dist = max(0f, cx - seam); mx = seam - 4f - dist * 0.78f; fade = (1f - dist / max(1f, bw)).coerceIn(0f, 1f) }
                 }
-                val ma = (baseA * mirrorOpacity * fade * 0.85f * 255f).toInt().coerceIn(0, 255)
+                val ma = (min(0.95f, computeExposureAlpha(alpha[i] * reveal * mirrorOpacity * fade * 0.86f, contrast, dotScale)) * 255f).toInt().coerceIn(0, 255)
                 if (ma > 10) { paint.alpha = ma; drawDot(canvas, mx, my, sz * 0.92f) }
             }
         }
@@ -1072,7 +1103,7 @@ class ${name}DotView @JvmOverloads constructor(
         waves.removeAll { it.radius > 540f }
         val cooling = exp(-2.6f * dt)
         val touchR = (touchRadius * 0.58f).coerceIn(32f, 140f)
-        val stiffScale = (springStiffness / 0.14f).coerceIn(0.4f, 2.4f)
+        val stiffScale = sqrt((springStiffness / 0.08f).coerceAtLeast(0.05f)).coerceIn(0.45f, 2.2f)
         val modeSign = if (touchMode == "attract") -0.75f else 1f
         var moving = false
         for (i in 0 until count) {
@@ -1117,6 +1148,8 @@ class ${name}DotView @JvmOverloads constructor(
     }
 
     private fun bump(distance: Float, width: Float) = (distance / width).let { if (abs(it) > 3f) 0f else exp(-it * it) }
+
+    ${kotlinColorContrastHelpers(false)}
 
     ${kotlinPoseBlock(sceneId)}
 
@@ -1188,9 +1221,9 @@ export function generateBrailleHtmlFiles(
   <script>
     const BRAILLE_TXT = ${JSON.stringify(braille.text)};
     const CFG = ${JSON.stringify({
-      background: colors.background,
-      dotPrimary: colors.dotPrimary,
-      dotSecondary: colors.dotSecondary,
+      background: config.background,
+      dotPrimary: config.dotPrimary,
+      dotSecondary: config.dotSecondary,
       dotShape: config.dotShape,
       dotScale: config.dotScale,
       density: config.density,
@@ -1216,6 +1249,7 @@ export function generateBrailleHtmlFiles(
     const BRAILLE_X = [0, 0, 0, 1, 1, 1, 0, 1];
     const BRAILLE_Y = [0, 1, 2, 0, 1, 2, 3, 3];
     const bump = (d, w) => Math.abs(d / w) > 3 ? 0 : Math.exp(-(d / w) * (d / w));
+    ${jsColorContrastHelpers(false)}
     ${jsDrawShapeFn(false)}
 
     function fromBraille(art, maxP) {
@@ -1296,15 +1330,15 @@ export function generateBrailleHtmlFiles(
     canvas.addEventListener('pointerup', () => touching = false);
     canvas.addEventListener('pointerleave', () => touching = false);
 
-    const hexRgb = v => { const c = v.replace('#',''); return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)]; };
-    const [r1,g1,b1] = hexRgb(CFG.dotPrimary), [r2,g2,b2] = hexRgb(CFG.dotSecondary);
-    const shades = Array.from({ length: 16 }, (_, i) => { const k = i / 15; return \`rgb(\${Math.round(r1+(r2-r1)*k)},\${Math.round(g1+(g2-g1)*k)},\${Math.round(b1+(b2-b1)*k)})\`; });
+    const effColors = resolveEffectiveColors(CFG.background, CFG.dotPrimary, CFG.dotSecondary, CFG.invert, CFG.contrast);
+    const [r1, g1, b1] = effColors.p, [r2, g2, b2] = effColors.s;
+    document.body.style.background = effColors.bg;
 
     function step(dt) {
       for (let i = waves.length - 1; i >= 0; i--) { waves[i].radius += 620 * dt; if (waves[i].radius > 540) waves.splice(i, 1); }
       const cool = Math.exp(-2.6 * dt);
       const touchR = Math.min(140, Math.max(32, CFG.touchRadius * 0.58));
-      const stiffScale = Math.min(2.4, Math.max(0.4, CFG.springStiffness / 0.14));
+      const stiffScale = Math.min(2.2, Math.max(0.45, Math.sqrt(Math.max(0.05, CFG.springStiffness / 0.08))));
       const modeSign = CFG.touchMode === 'attract' ? -0.75 : 1;
       for (let i = 0; i < count; i++) {
         if (wait[i] > 0) wait[i] = Math.max(0, wait[i] - dt);
@@ -1346,25 +1380,44 @@ export function generateBrailleHtmlFiles(
       tiltX += (ttX - tiltX) * Math.min(1, dt * 6);
       tiltY += (ttY - tiltY) * Math.min(1, dt * 6);
       step(dt * 0.5); step(dt * 0.5);
-      ctx.fillStyle = CFG.background; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = effColors.bg; ctx.fillRect(0, 0, w, h);
       const { bw, bh, s, ox, oy } = getViewport();
-      const densityGain = Math.min(1.45, Math.max(0.6, 0.7 + 0.3 * CFG.density));
-      const d = Math.max(1.05, cell * 0.78 * s * Math.min(1.6, Math.max(0.55, CFG.dotScale / 0.82)) * Math.pow(densityGain, -0.25));
-      const contrastPow = 1 / Math.max(0.4, CFG.contrast);
+      const scaleFactor = Math.min(1.55, Math.max(0.42, CFG.dotScale / 0.78));
+      const d = Math.min(cell * 1.22 * s, Math.max(0.45, cell * 0.78 * s * scaleFactor));
+      const dFactor = Math.min(2.4, Math.max(0.18, CFG.density));
+      const extraFrac = dFactor > 1.02 ? Math.min(1, (dFactor - 1) / 1.4) : 0;
+      const yaw = tiltX * 0.34 * CFG.depth3d, pitch = -tiltY * 0.28 * CFG.depth3d;
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw), cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+      const zScale = 0.48 * CFG.depth3d;
       for (let i = 0; i < count; i++) {
         const rev = shown[i];
         if (rev <= 0.01) continue;
+        if (dFactor < 0.995 && quirk[i] > dFactor) continue;
         const warm = Math.min(1, heat[i]);
-        const shade = Math.pow(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), contrastPow);
-        const col = shades[Math.round(Math.min(1, Math.max(0, shade)) * 15)];
+        const shade = applyContrastTone(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), CFG.contrast);
+        const col = 'rgb(' + Math.round(r1 + (r2 - r1) * shade) + ',' + Math.round(g1 + (g2 - g1) * shade) + ',' + Math.round(b1 + (b2 - b1) * shade) + ')';
         ctx.fillStyle = col; ctx.strokeStyle = col;
-        const a = Math.min(1, Math.max(0, alpha[i] * rev));
+        const a = computeExposureAlpha(alpha[i] * rev, CFG.contrast, CFG.dotScale);
         ctx.globalAlpha = a;
-        const lx = px[i] + offX[i] + (py[i] - 215) * tiltX * 0.08;
-        const ly = py[i] + offY[i] + (px[i] - 180) * tiltY * 0.08;
+        let lx = px[i] + offX[i], ly = py[i] + offY[i], persp = 1, depthSize = 1;
+        if (CFG.depth3d > 0.01) {
+          const nx = (lx - 180) / 180, ny = (ly - 215) / 215;
+          const pz = ((tone[i] - 0.5) * 0.7 + (quirk[i] - 0.5) * 0.35) * zScale;
+          const x1 = nx * cosY + pz * sinY, z1 = -nx * sinY + pz * cosY;
+          const y2 = ny * cosP - z1 * sinP, z2 = ny * sinP + z1 * cosP;
+          persp = 3.15 / Math.max(1.2, 3.15 - z2);
+          const depthNorm = Math.min(1, Math.max(0, (z2 + 0.55) / 1.1));
+          depthSize = 0.86 + depthNorm * 0.28;
+          lx = 180 + x1 * persp * 180; ly = 215 + y2 * persp * 215;
+        }
         const cx = ox + lx * s, cy = oy + ly * s;
-        const sz = d * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
+        const sz = d * persp * depthSize * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
         drawBrailleDot(ctx, CFG.dotShape, cx, cy, sz);
+        if (extraFrac > 0 && quirk[i] < extraFrac) {
+          const sd = i % 2 === 0 ? 1 : -1;
+          ctx.globalAlpha = Math.min(1, a * 0.85);
+          drawBrailleDot(ctx, CFG.dotShape, cx + sd * cell * s * 0.42, cy - sd * cell * s * 0.42, sz * 0.76);
+        }
 
         if (CFG.mirrorSide !== 'off') {
           let mx = cx, my = cy, fade = 1;
@@ -1372,7 +1425,7 @@ export function generateBrailleHtmlFiles(
           else if (CFG.mirrorSide === 'top') { const seam = h * 0.38; const dist = Math.max(0, cy - seam); my = seam - 4 - dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
           else if (CFG.mirrorSide === 'right') { const seam = w * 0.56; const dist = Math.max(0, seam - cx); mx = seam + 4 + dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
           else { const seam = w * 0.44; const dist = Math.max(0, cx - seam); mx = seam - 4 - dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
-          const ma = a * CFG.mirrorOpacity * fade * 0.85;
+          const ma = Math.min(0.95, computeExposureAlpha(alpha[i] * rev * CFG.mirrorOpacity * fade * 0.86, CFG.contrast, CFG.dotScale));
           if (ma > 0.04) { ctx.globalAlpha = ma; drawBrailleDot(ctx, CFG.dotShape, mx, my, sz * 0.92); }
         }
       }
@@ -1394,7 +1447,6 @@ export function generateBrailleReactFiles(
   const name = toPascalFromSlug(braille.id);
   const sceneId = resolveBrailleSceneId(braille.id);
   const spec = getBrailleSceneSpec(sceneId);
-  const colors = resolveEffectiveColors(config);
   const maxParticles = getExportMaxParticles(config);
   const code = `import { useEffect, useRef } from 'react';
 
@@ -1427,6 +1479,7 @@ export interface ${name}BrailleProps {
   className?: string;
 }
 
+${jsColorContrastHelpers(true)}
 ${jsDrawShapeFn(true)}
 
 /**
@@ -1434,9 +1487,9 @@ ${jsDrawShapeFn(true)}
  * Replicates Kotlin DotShape.fromBraille() + staggered intro + mirror reflection + Wave rings.
  */
 export function ${name}Braille({
-  background = '${colors.background}',
-  dotPrimary = '${colors.dotPrimary}',
-  dotSecondary = '${colors.dotSecondary}',
+  background = '${config.background}',
+  dotPrimary = '${config.dotPrimary}',
+  dotSecondary = '${config.dotSecondary}',
   dotShape = '${config.dotShape}',
   dotScale = ${config.dotScale.toFixed(2)},
   density = ${config.density.toFixed(2)},
@@ -1557,14 +1610,11 @@ export function ${name}Braille({
     canvas.addEventListener('pointerleave', onUp);
     resize();
 
-    const hex = (v: string) => { const c = v.replace('#', ''); return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)]; };
-    const [r1,g1,b1] = hex(dotPrimary), [r2,g2,b2] = hex(dotSecondary);
-    const shades = Array.from({ length: 16 }, (_, i) => { const k = i / 15; return \`rgb(\${Math.round(r1+(r2-r1)*k)},\${Math.round(g1+(g2-g1)*k)},\${Math.round(b1+(b2-b1)*k)})\`; });
+    const effColors = resolveEffectiveColors(background, dotPrimary, dotSecondary, invert, contrast);
+    const [r1, g1, b1] = effColors.p, [r2, g2, b2] = effColors.s;
     const touchR = Math.min(140, Math.max(32, touchRadius * 0.58));
-    const stiffScale = Math.min(2.4, Math.max(0.4, springStiffness / 0.14));
+    const stiffScale = Math.min(2.2, Math.max(0.45, Math.sqrt(Math.max(0.05, springStiffness / 0.08))));
     const modeSign = touchMode === 'attract' ? -0.75 : 1;
-    const contrastPow = 1 / Math.max(0.4, contrast);
-    const densityGain = Math.min(1.45, Math.max(0.6, 0.7 + 0.3 * density));
 
     const tick = (now: number) => {
       const dt = Math.min(0.04, Math.max(0.001, (now - last) / 1000)); last = now;
@@ -1606,23 +1656,34 @@ export function ${name}Braille({
           vx[i] += fx * sd; vy[i] += fy * sd; offX[i] += vx[i] * sd; offY[i] += vy[i] * sd;
         }
       }
-      ctx.fillStyle = background; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = effColors.bg; ctx.fillRect(0, 0, w, h);
       const { bw, bh, s, ox, oy } = getViewport();
-      const d = Math.max(1.05, cell * 0.78 * s * Math.min(1.6, Math.max(0.55, dotScale / 0.82)) * Math.pow(densityGain, -0.25));
+      const scaleFactor = Math.min(1.55, Math.max(0.42, dotScale / 0.78));
+      const d = Math.min(cell * 1.22 * s, Math.max(0.45, cell * 0.78 * s * scaleFactor));
+      const dFactor = Math.min(2.4, Math.max(0.18, density));
+      const extraFrac = dFactor > 1.02 ? Math.min(1, (dFactor - 1) / 1.4) : 0;
       for (let i = 0; i < count; i++) {
         const rev = shown[i];
         if (rev <= 0.01) continue;
+        if (dFactor < 0.995 && quirk[i] > dFactor) continue;
         const warm = Math.min(1, heat[i]);
-        const shade = Math.pow(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), contrastPow);
-        const col = shades[Math.round(Math.min(1, Math.max(0, shade)) * 15)];
+        const shade = applyContrastTone(Math.min(1, Math.max(0, tone[i] + (1 - 2 * tone[i]) * warm)), contrast);
+        const col = 'rgb(' + Math.round(r1 + (r2 - r1) * shade) + ',' + Math.round(g1 + (g2 - g1) * shade) + ',' + Math.round(b1 + (b2 - b1) * shade) + ')';
         ctx.fillStyle = col; ctx.strokeStyle = col;
-        const a = Math.min(1, Math.max(0, alpha[i] * rev));
+        const a = computeExposureAlpha(alpha[i] * rev, contrast, dotScale);
         ctx.globalAlpha = a;
-        const lx = px[i] + offX[i] + (py[i] - 215) * tiltX * 0.08;
-        const ly = py[i] + offY[i] + (px[i] - 180) * tiltY * 0.08;
-        const cx = ox + lx * s, cy = oy + ly * s;
-        const sz = d * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
+        const zNorm = ((tone[i] - 0.5) * 0.7 + (quirk[i] - 0.5) * 0.35) * depth3d;
+        const persp = depth3d > 0.01 ? 3.15 / Math.max(1.2, 3.15 - zNorm * 0.55) : 1;
+        const lx = px[i] + offX[i] + (py[i] - 215) * tiltX * 0.08 + tiltX * zNorm * 26;
+        const ly = py[i] + offY[i] + (px[i] - 180) * tiltY * 0.08 + tiltY * zNorm * 26;
+        const cx = ox + (180 + (lx - 180) * persp) * s, cy = oy + (215 + (ly - 215) * persp) * s;
+        const sz = d * persp * (0.86 + zNorm * 0.28) * (1 + Math.min(0.4, warm * 0.28)) * (0.45 + 0.55 * rev);
         drawBrailleDot(ctx, dotShape, cx, cy, sz);
+        if (extraFrac > 0 && quirk[i] < extraFrac) {
+          const sd = i % 2 === 0 ? 1 : -1;
+          ctx.globalAlpha = Math.min(1, a * 0.85);
+          drawBrailleDot(ctx, dotShape, cx + sd * cell * s * 0.42, cy - sd * cell * s * 0.42, sz * 0.76);
+        }
 
         if (mirrorSide !== 'off') {
           let mx = cx, my = cy, fade = 1;
@@ -1630,7 +1691,7 @@ export function ${name}Braille({
           else if (mirrorSide === 'top') { const seam = h * 0.38; const dist = Math.max(0, cy - seam); my = seam - 4 - dist * 0.62; fade = Math.max(0, 1 - dist / Math.max(1, bh)); }
           else if (mirrorSide === 'right') { const seam = w * 0.56; const dist = Math.max(0, seam - cx); mx = seam + 4 + dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
           else { const seam = w * 0.44; const dist = Math.max(0, cx - seam); mx = seam - 4 - dist * 0.78; fade = Math.max(0, 1 - dist / Math.max(1, bw)); }
-          const ma = a * mirrorOpacity * fade * 0.85;
+          const ma = Math.min(0.95, computeExposureAlpha(alpha[i] * rev * mirrorOpacity * fade * 0.86, contrast, dotScale));
           if (ma > 0.04) { ctx.globalAlpha = ma; drawBrailleDot(ctx, dotShape, mx, my, sz * 0.92); }
         }
       }
@@ -1641,7 +1702,7 @@ export function ${name}Braille({
     return () => { cancelAnimationFrame(raf); if (resizeRaf) cancelAnimationFrame(resizeRaf); ro.disconnect(); canvas.removeEventListener('pointerdown', onDown); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerup', onUp); canvas.removeEventListener('pointerleave', onUp); };
   }, [background, dotPrimary, dotSecondary, dotShape, dotScale, density, contrast, invert, mirrorSide, mirrorOpacity, depth3d, tilt3d, dispersal, touchRadius, touchStrength, touchMode, touchReaction, springStiffness, waveSpeed, maxParticles, seed, animationAmount, playing]);
 
-  return <canvas ref={canvasRef} className={className} style={{ touchAction: 'none' }} />;
+  return <canvas ref={canvasRef} className={className} style={{ touchAction: 'none', background: resolveEffectiveColors(background, dotPrimary, dotSecondary, invert, contrast).bg }} />;
 }
 `;
 
@@ -1653,36 +1714,100 @@ export function generateBrailleSvgFiles(
   braille: { id: string; text: string }
 ): ExportFile[] {
   const sceneId = resolveBrailleSceneId(braille.id);
-  const state = createBrailleDotState(braille.text, sceneId, 3800);
+  const state = createBrailleDotState(
+    braille.text,
+    sceneId,
+    getSvgMaxParticles(config.qualityCap),
+    config.seed
+  );
   poseBrailleDots(state, 0);
 
   const colors = resolveEffectiveColors(config);
   const mirrorSide = config.mirrorSide ?? 'off';
   const mirrorOpacity = Math.max(0.15, Math.min(1, config.mirrorOpacity ?? 0.55));
+  const depth3d = Math.max(0, Math.min(1, config.depth3d ?? 0));
+  const dispersal = Math.max(0, Math.min(1, config.dispersal ?? 0));
+  const densityFactor = Math.max(0.25, Math.min(2.4, config.density ?? 1.0));
+  const thinDensity = densityFactor < 0.995;
+  const emitMicro = densityFactor > 1.02;
+  const extraFrac = emitMicro ? Math.min(1, (densityFactor - 1.0) / 1.4) : 0;
+
   const w = BRAILLE_CANVAS_W;
   const h = BRAILLE_CANVAS_H;
+  const halfCW = w * 0.5;
+  const halfCH = h * 0.5;
+  const fov = 3.15;
+  const zScale = 0.48 * depth3d;
   const { scale, originX, originY } = getBrailleViewportTransform(w, h, mirrorSide);
-  const dotSize = Math.max(0.95, state.dotSize * scale * Math.min(1.3, Math.max(0.65, config.dotScale / 0.82)));
-  const nodes: string[] = [];
-  const projected: Array<{ cx: number; cy: number; a: number; fill: string }> = [];
+  const scaleFactor = Math.min(1.55, Math.max(0.42, config.dotScale / 0.78));
+  const cellPx = state.cell * scale;
+  const dotSize = Math.max(0.45, Math.min(cellPx * 1.22, cellPx * 0.78 * scaleFactor));
+  const microOffset = cellPx * 0.42;
+
+  const projected: Array<{
+    cx: number;
+    cy: number;
+    r: number;
+    baseA: number;
+    a: number;
+    fill: string;
+    depthNorm: number;
+  }> = [];
 
   for (let i = 0; i < state.count; i++) {
-    const a = state.alpha[i];
-    if (a <= 0.08) continue;
-    const [r, g, b] = mixHexRgb(colors.dotPrimary, colors.dotSecondary, state.tone[i]);
-    const fill = `rgb(${r},${g},${b})`;
-    const cx = originX + state.x[i] * scale;
-    const cy = originY + state.y[i] * scale;
-    projected.push({ cx, cy, a, fill });
-    if (config.dotShape === 'circle') {
-      nodes.push(
-        `  <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(dotSize * 0.5).toFixed(2)}" fill="${fill}" fill-opacity="${a.toFixed(2)}" />`
-      );
-    } else {
-      nodes.push(
-        `  <rect x="${(cx - dotSize * 0.5).toFixed(1)}" y="${(cy - dotSize * 0.5).toFixed(1)}" width="${dotSize.toFixed(2)}" height="${dotSize.toFixed(2)}" fill="${fill}" fill-opacity="${a.toFixed(2)}" />`
-      );
+    if (thinDensity && state.quirk[i] > densityFactor) continue;
+    const atX = state.x[i] + state.scatterX[i] * dispersal;
+    const atY = state.y[i] + state.scatterY[i] * dispersal;
+    const edge = Math.min(1, Math.max(0, Math.min(atY / 10, (h - atY) / 14)));
+    const baseA = state.alpha[i] * edge;
+    if (baseA <= 0.04) continue;
+
+    let lx = atX;
+    let ly = atY;
+    let persp = 1;
+    let depthNorm = 0.5;
+    let depthSize = 1;
+    if (depth3d > 0.01) {
+      const nx = (atX - halfCW) / halfCW;
+      const ny = (atY - halfCH) / halfCH;
+      const pz = state.baseZ[i] * zScale;
+      const denom = Math.max(1.2, fov - pz);
+      persp = fov / denom;
+      depthNorm = Math.min(1, Math.max(0, (pz + 0.55) / 1.1));
+      depthSize = 0.86 + depthNorm * 0.28;
+      lx = halfCW + nx * persp * halfCW;
+      ly = halfCH + ny * persp * halfCH;
     }
+
+    const cx = originX + lx * scale;
+    const cy = originY + ly * scale;
+    const r = Math.max(0.4, dotSize * persp * depthSize * 0.5);
+    const toned = applyContrastTone(state.tone[i], config.contrast);
+    const [cr, cg, cb] = mixHexRgb(colors.dotPrimary, colors.dotSecondary, toned);
+    const fill = `rgb(${cr},${cg},${cb})`;
+    const a = computeExposureAlpha(baseA, config.contrast, config.dotScale);
+    projected.push({ cx, cy, r, baseA, a, fill, depthNorm });
+
+    if (emitMicro && state.quirk[i] < extraFrac) {
+      const ox = (i & 1 ? 1 : -1) * microOffset;
+      const oy = (i & 2 ? 1 : -1) * microOffset;
+      projected.push({
+        cx: cx + ox,
+        cy: cy + oy,
+        r: Math.max(0.35, r * 0.76),
+        baseA: baseA * 0.85,
+        a: Math.min(1, a * 0.85),
+        fill,
+        depthNorm,
+      });
+    }
+  }
+
+  projected.sort((p1, p2) => p1.depthNorm - p2.depthNorm);
+
+  const nodes: string[] = [];
+  for (const { cx, cy, r, a, fill } of projected) {
+    nodes.push(renderSvgShapeNode(config.dotShape, cx, cy, r, a.toFixed(2), fill));
   }
 
   let mirrorBlock = '';
@@ -1691,7 +1816,7 @@ export function generateBrailleSvgFiles(
     const seam = layout.seamPos;
     const mScale = layout.mirrorScale;
     const mNodes: string[] = [];
-    for (const { cx, cy, a, fill } of projected) {
+    for (const { cx, cy, r, baseA, fill } of projected) {
       let mx = cx;
       let my = cy;
       let fade = 1;
@@ -1712,20 +1837,15 @@ export function generateBrailleSvgFiles(
         mx = seam - 4 - d * mScale;
         fade = Math.max(0, 1 - d / Math.max(1, layout.drawW * 0.92));
       }
-      const ma = a * mirrorOpacity * fade;
+      const ma = Math.min(0.95, computeExposureAlpha(baseA * mirrorOpacity * fade * 0.86, config.contrast, config.dotScale));
       if (ma <= 0.04) continue;
-      if (config.dotShape === 'circle') {
-        mNodes.push(
-          `    <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${(dotSize * 0.46).toFixed(2)}" fill="${fill}" fill-opacity="${ma.toFixed(2)}" />`
-        );
-      } else {
-        const ms = dotSize * 0.92;
-        mNodes.push(
-          `    <rect x="${(mx - ms * 0.5).toFixed(1)}" y="${(my - ms * 0.5).toFixed(1)}" width="${ms.toFixed(2)}" height="${ms.toFixed(2)}" fill="${fill}" fill-opacity="${ma.toFixed(2)}" />`
-        );
-      }
+      mNodes.push('  ' + renderSvgShapeNode(config.dotShape, mx, my, r * 0.92, ma.toFixed(2), fill));
     }
-    mirrorBlock = `\n  <g id="reflection" data-mirror-side="${mirrorSide}">\n${mNodes.join('\n')}\n  </g>`;
+    const seamLine =
+      layout.seamAxis === 'horizontal'
+        ? `  <line x1="${(w * 0.08).toFixed(1)}" y1="${seam.toFixed(1)}" x2="${(w * 0.92).toFixed(1)}" y2="${seam.toFixed(1)}" stroke="${colors.dotSecondary}" stroke-opacity="0.18" stroke-width="1" />`
+        : `  <line x1="${seam.toFixed(1)}" y1="${(h * 0.08).toFixed(1)}" x2="${seam.toFixed(1)}" y2="${(h * 0.92).toFixed(1)}" stroke="${colors.dotSecondary}" stroke-opacity="0.18" stroke-width="1" />`;
+    mirrorBlock = `\n  <g id="reflection" data-mirror-side="${mirrorSide}">\n${mNodes.join('\n')}\n  </g>\n${seamLine}`;
   }
 
   const code = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">

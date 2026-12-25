@@ -88,7 +88,6 @@ export default function App() {
   }, []);
 
   const handleSelectPreset = useCallback((presetId: PresetId) => {
-    const meta = ART_PRESETS.find((p) => p.id === presetId);
     uploadedImgRef.current = null;
     setHasUploadedImage(false);
     setActiveBrailleId(null);
@@ -97,9 +96,6 @@ export default function App() {
     setConfig((prev) => ({
       ...prev,
       preset: presetId,
-      dotShape: meta?.recommendedShape ?? 'circle',
-      spacing: meta?.recommendedSpacing ?? prev.spacing,
-      dotScale: meta?.recommendedDotScale ?? prev.dotScale,
     }));
   }, []);
 
@@ -110,13 +106,6 @@ export default function App() {
     setActiveBrailleId(design.id);
     setActiveCustomDesignId(null);
     setCustomField(field);
-    setConfig((prev) => ({
-      ...prev,
-      spacing: 5.5,
-      dotScale: 0.82,
-      dispersal: 0,
-      contrast: 1.15,
-    }));
   }, []);
 
   const handleSelectCustomDesign = useCallback(async (design: CustomDesign) => {
@@ -126,13 +115,6 @@ export default function App() {
     setActiveBrailleId(null);
     setActiveCustomDesignId(design.id);
     setCustomField(field);
-    setConfig((prev) => ({
-      ...prev,
-      spacing: 5.5,
-      dotScale: 0.84,
-      dispersal: 0,
-      contrast: 1.12,
-    }));
   }, []);
 
   const handleSaveCustomDesign = useCallback(
@@ -186,13 +168,6 @@ export default function App() {
             setActiveBrailleId(null);
             setActiveCustomDesignId(asset.design.id);
             setCustomField(asset.field);
-            setConfig((prev) => ({
-              ...prev,
-              spacing: 5.5,
-              dotScale: 0.82,
-              dispersal: 0,
-              contrast: 1.15,
-            }));
           } else {
             uploadedImgRef.current = { img: asset.image, label: asset.label };
             setHasUploadedImage(true);
@@ -203,12 +178,6 @@ export default function App() {
             setActiveBrailleId(null);
             setActiveCustomDesignId(asset.design.id);
             setCustomField(field);
-            setConfig((prev) => ({
-              ...prev,
-              dispersal: 0,
-              spacing: Math.min(prev.spacing, 5.0),
-              density: Math.max(prev.density, 1.25),
-            }));
           }
           setReplayKey((k) => k + 1);
         }
@@ -532,7 +501,7 @@ export default function App() {
                     </span>
                   </div>
 
-                  {config.dispersal < 0.08 && (
+                  {(config.dispersal < 0.08 || Boolean(activeBrailleProp)) && (
                     <button
                       type="button"
                       onClick={() => setReplayKey((k) => k + 1)}
@@ -617,12 +586,14 @@ export default function App() {
                 <div
                   className={`${stageBoxClass} rounded-[18px] sm:rounded-[20px] border border-[#D4DCD1] overflow-hidden shadow-[0_8px_30px_rgba(25,32,27,0.06)] transition-[max-width,aspect-ratio] duration-200`}
                 >
-                  {activeBrailleProp && config.dispersal < 0.08 ? (
+                  {activeBrailleProp ? (
                     <BrailleDotCanvas
                       art={activeBrailleProp.text}
                       sceneId={resolveBrailleSceneId(activeBrailleProp.id)}
                       config={config}
                       interactive
+                      maxDots={QUALITY_CAP_LIMITS[config.qualityCap]}
+                      showOverlay={config.showOverlayMockup}
                       replayKey={replayKey}
                       onDotCountChange={setParticleCount}
                       testId="studio-canvas"
@@ -667,7 +638,7 @@ export default function App() {
                     ·
                   </span>
                   <span className="hidden sm:inline font-mono tabular-nums truncate">
-                    {activeBrailleProp && config.dispersal < 0.08
+                    {activeBrailleProp
                       ? getBrailleSceneSpec(resolveBrailleSceneId(activeBrailleProp.id)).animationName
                       : getParticleChoreographyMeta(config.preset, Boolean(customField)).animationName}
                   </span>

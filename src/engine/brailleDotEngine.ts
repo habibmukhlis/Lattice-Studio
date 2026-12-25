@@ -1,4 +1,11 @@
-import { getMirrorLayout, mixHexRgb, parseHexRgb, resolveEffectiveColors } from './particles';
+import {
+  applyContrastTone,
+  computeExposureAlpha,
+  getMirrorLayout,
+  mixHexRgb,
+  parseHexRgb,
+  resolveEffectiveColors,
+} from './particles';
 import { ArtConfig, DotShape, MirrorSide, TouchMode, TouchReaction } from './types';
 
 export type BrailleSceneId =
@@ -25,6 +32,15 @@ export interface BraillePointer {
   x: number;
   y: number;
   waves: BrailleWave[];
+  tiltX?: number;
+  tiltY?: number;
+}
+
+export interface BrailleStepOptions {
+  dispersal?: number;
+  springStiffness?: number;
+  tilt3d?: boolean;
+  depth3d?: number;
 }
 
 export interface BrailleSceneSpec {
@@ -363,6 +379,9 @@ export interface BrailleDotState {
   tone: Float32Array;
 
   // Spring physics offsets & heat color shift
+  scatterX: Float32Array;
+  scatterY: Float32Array;
+  baseZ: Float32Array;
   offX: Float32Array;
   offY: Float32Array;
   speedX: Float32Array;
@@ -379,13 +398,26 @@ export interface BrailleDotState {
 
   nextIdleWave: number;
   disturbed: boolean;
+  lastDispersal: number;
   time: number;
+}
+
+/**
+ * Returns the effective rendered dot count for a Braille design given the density multiplier.
+ */
+export function getBrailleEffectiveDotCount(baseCount: number, density = 1.0): number {
+  const d = Math.max(0.25, Math.min(2.4, Number.isFinite(density) ? density : 1.0));
+  if (d <= 1.0) {
+    return Math.max(1, Math.round(baseCount * d));
+  }
+  return Math.round(baseCount * (1 + (d - 1.0) / 1.4));
 }
 
 export function createBrailleDotState(
   art: string,
   sceneId: BrailleSceneId,
-  maxDots = 16384
+  maxDots = 16384,
+  seed = 7
 ): BrailleDotState {
   const spec = getBrailleSceneSpec(sceneId);
   const shape = decodeBrailleShape(art, {
@@ -428,9 +460,17 @@ export function createBrailleDotState(
   const rootX = left + (sceneId === 'flower' ? 0.6 : 0.5) * shape.width * cell;
   const rootY = top + shape.height * cell;
 
-  const rng = createMulberry32(7);
+  const rng = createMulberry32(seed || 7);
   const quirk = new Float32Array(count);
-  for (let i = 0; i < count; i++) quirk[i] = rng();
+  const scatterX = new Float32Array(count);
+  const scatterY = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    quirk[i] = rng();
+    const ang = rng() * TWO_PI;
+    const spread = 14 + Math.pow(rng(), 0.72) * 58;
+    scatterX[i] = Math.cos(ang) * spread;
+    scatterY[i] = Math.sin(ang) * spread;
+  }
 
   const auxA = new Float32Array(shapeCount);
   const auxB = new Float32Array(shapeCount);
@@ -481,6 +521,7 @@ export function createBrailleDotState(
     }
   }
 
+  const baseZ = new Float32Array(count);
   const state: BrailleDotState = {
     sceneId,
     spec,
@@ -497,6 +538,9 @@ export function createBrailleDotState(
     y: new Float32Array(count),
     alpha: new Float32Array(count).fill(1),
     tone: new Float32Array(count),
+    scatterX,
+    scatterY,
+    baseZ,
     offX: new Float32Array(count),
     offY: new Float32Array(count),
     speedX: new Float32Array(count),
@@ -510,10 +554,20 @@ export function createBrailleDotState(
     auxI,
     nextIdleWave: 3.2,
     disturbed: false,
+    lastDispersal: 0,
     time: 0,
   };
 
   poseBrailleDots(state, 0);
+  const halfW = BRAILLE_CANVAS_W * 0.5;
+  const halfH = BRAILLE_CANVAS_H * 0.5;
+  for (let i = 0; i < count; i++) {
+    const nx = (state.x[i] - halfW) / halfW;
+    const ny = (state.y[i] - halfH) / halfH;
+    const radial = Math.max(0, 1 - Math.hypot(nx, ny) * 0.78);
+    const organic = (quirk[i] - 0.5) * 0.24;
+    baseZ[i] = Math.min(1, Math.max(-0.2, radial * 0.76 + state.tone[i] * 0.22 + organic - 0.08));
+  }
   return state;
 }
 
@@ -848,10 +902,20 @@ export function stepBrailleDots(
   touchRadius = 64,
   touchForce = 6500,
   touchMode: TouchMode = 'repel',
-  touchReaction: TouchReaction = 'wave'
+  touchReaction: TouchReaction = 'wave',
+  options?: BrailleStepOptions
 ): boolean {
   const safeDt = Math.min(1 / 25, Math.max(0.001, dt));
   const animRate = animAmp > 0 ? 0.35 + animAmp * 1.15 : 0;
+  const dispersal = Math.max(0, Math.min(1, options?.dispersal ?? 0));
+  const springStiffness = options?.springStiffness ?? 0.08;
+  const tilt3d = Boolean(options?.tilt3d);
+  const depth3d = Math.max(0, Math.min(1, options?.depth3d ?? 0));
+
+  if (Math.abs(dispersal - state.lastDispersal) > 1e-4) {
+    state.lastDispersal = dispersal;
+    state.disturbed = true;
+  }
 
   if (animAmp > 0) {
     state.time += safeDt * animRate;
@@ -883,15 +947,40 @@ export function stepBrailleDots(
     }
   }
 
+  // Smoothly update 3D parallax camera tilt when enabled
+  const targetTiltX =
+    tilt3d && pointer.touching
+      ? ((pointer.x / BRAILLE_CANVAS_W) * 2 - 1) * 0.95
+      : tilt3d && depth3d > 0.05 && animAmp > 0
+      ? Math.sin(state.time * 0.55) * 0.34 * animAmp
+      : 0;
+  const targetTiltY =
+    tilt3d && pointer.touching
+      ? ((pointer.y / BRAILLE_CANVAS_H) * 2 - 1) * 0.85
+      : tilt3d && depth3d > 0.05 && animAmp > 0
+      ? Math.cos(state.time * 0.44) * 0.24 * animAmp
+      : 0;
+  const curTiltX = pointer.tiltX ?? 0;
+  const curTiltY = pointer.tiltY ?? 0;
+  const hasTiltDelta = Math.abs(targetTiltX - curTiltX) > 0.002 || Math.abs(targetTiltY - curTiltY) > 0.002;
+  if (hasTiltDelta || curTiltX !== 0 || curTiltY !== 0) {
+    const tiltLerp = 1 - Math.exp(-5.5 * safeDt);
+    const nextTiltX = curTiltX + (targetTiltX - curTiltX) * tiltLerp;
+    const nextTiltY = curTiltY + (targetTiltY - curTiltY) * tiltLerp;
+    pointer.tiltX = Math.abs(nextTiltX) < 0.001 && targetTiltX === 0 ? 0 : nextTiltX;
+    pointer.tiltY = Math.abs(nextTiltY) < 0.001 && targetTiltY === 0 ? 0 : nextTiltY;
+  }
+  const tiltMoving = Math.abs(pointer.tiltX ?? 0) > 0.002 || Math.abs(pointer.tiltY ?? 0) > 0.002;
+
   const shouldStep = state.disturbed || pointer.touching || pointer.waves.length > 0;
-  if (!shouldStep) return animAmp > 0;
+  if (!shouldStep) return animAmp > 0 || tiltMoving;
 
   const subDt = safeDt * 0.5;
   for (let pass = 0; pass < 2; pass++) {
-    stepSub(state, pointer, subDt, touchRadius, touchForce, touchMode, touchReaction);
+    stepSub(state, pointer, subDt, touchRadius, touchForce, touchMode, touchReaction, dispersal, springStiffness);
   }
 
-  return animAmp > 0 || state.disturbed || pointer.touching || pointer.waves.length > 0;
+  return animAmp > 0 || state.disturbed || pointer.touching || pointer.waves.length > 0 || tiltMoving;
 }
 
 function stepSub(
@@ -901,7 +990,9 @@ function stepSub(
   touchRadius: number,
   touchForce: number,
   touchMode: TouchMode,
-  touchReaction: TouchReaction
+  touchReaction: TouchReaction,
+  dispersal: number,
+  springStiffness: number
 ): void {
   const waveSpeed = 620;
   const waveBand = touchReaction === 'ripple' ? 62 : touchReaction === 'pulse' ? 76 : 36;
@@ -915,10 +1006,11 @@ function stepSub(
     }
   }
 
-  const { count, x, y, offX, offY, speedX, speedY, heat, wait, shown, quirk } = state;
+  const { count, x, y, scatterX, scatterY, offX, offY, speedX, speedY, heat, wait, shown, quirk } = state;
   const cooling = Math.exp(-2.6 * dt);
   const appearing = Math.min(1, dt * 5.2);
   const rSq = touchRadius * touchRadius;
+  const stiffScale = Math.max(0.45, Math.min(2.2, Math.sqrt(Math.max(0.01, springStiffness) / 0.08)));
   let unrest = 0;
 
   for (let i = 0; i < count; i++) {
@@ -930,9 +1022,11 @@ function stepSub(
     shown[i] += (1 - shown[i]) * appearing;
     heat[i] *= cooling;
 
-    const pull = 7.5 + 4.2 * quirk[i];
-    let fx = -offX[i] * pull * pull - speedX[i] * 1.4 * pull;
-    let fy = -offY[i] * pull * pull - speedY[i] * 1.4 * pull;
+    const tx = scatterX[i] * dispersal;
+    const ty = scatterY[i] * dispersal;
+    const pull = (7.5 + 4.2 * quirk[i]) * stiffScale;
+    let fx = (tx - offX[i]) * pull * pull - speedX[i] * 1.4 * pull;
+    let fy = (ty - offY[i]) * pull * pull - speedY[i] * 1.4 * pull;
 
     if (pointer.touching) {
       const dx = x[i] + offX[i] - pointer.x;
@@ -1004,8 +1098,8 @@ function stepSub(
     offY[i] += speedY[i] * dt;
 
     const m =
-      Math.abs(offX[i]) +
-      Math.abs(offY[i]) +
+      Math.abs(offX[i] - tx) +
+      Math.abs(offY[i] - ty) +
       (Math.abs(speedX[i]) + Math.abs(speedY[i])) * 0.1 +
       heat[i];
     if (m > unrest) unrest = m;
@@ -1013,8 +1107,15 @@ function stepSub(
 
   state.disturbed = pointer.touching || pointer.waves.length > 0 || unrest > 0.06;
   if (!state.disturbed) {
-    offX.fill(0);
-    offY.fill(0);
+    if (dispersal === 0) {
+      offX.fill(0);
+      offY.fill(0);
+    } else {
+      for (let i = 0; i < count; i++) {
+        offX[i] = scatterX[i] * dispersal;
+        offY[i] = scatterY[i] * dispersal;
+      }
+    }
     speedX.fill(0);
     speedY.fill(0);
     heat.fill(0);
@@ -1119,97 +1220,190 @@ function drawBrailleShape(
   }
 }
 
-const SHADE_STEPS = 16;
-const bucketScratch: number[][] = Array.from({ length: SHADE_STEPS }, () => []);
-const alphaScratch = new Float32Array(16384);
+const SHADE_STEPS = 12;
+const ALPHA_TIERS = 3;
+const ALPHA_TIER_BASES = [0.34, 0.66, 0.94];
+const TOTAL_BUCKETS = SHADE_STEPS * ALPHA_TIERS;
+const bucketScratch: number[][] = Array.from({ length: TOTAL_BUCKETS }, () => []);
+let brailleScratchCap = 0;
+let alphaScratch = new Float32Array(0);
+let projXScratch = new Float32Array(0);
+let projYScratch = new Float32Array(0);
+let projSizeScratch = new Float32Array(0);
+
+function ensureBrailleScratch(needed: number): void {
+  if (needed <= brailleScratchCap) return;
+  brailleScratchCap = Math.max(needed, 4096);
+  alphaScratch = new Float32Array(brailleScratchCap);
+  projXScratch = new Float32Array(brailleScratchCap);
+  projYScratch = new Float32Array(brailleScratchCap);
+  projSizeScratch = new Float32Array(brailleScratchCap);
+}
 
 /**
- * Renders decoded Braille dots using batched shade buckets matching Kotlin DotMesh
- * with Square dots as the crisp default and heat-based ink <-> accent color shifting.
+ * Renders decoded Braille dots using batched shade & alpha-tier buckets matching Kotlin DotMesh
+ * with Square dots as the crisp default, decoupled Particle Scale vs Contrast/Exposure,
+ * deterministic density thinning/micro-stipple, 3D tilt/relief, and mirror reflection.
  */
 export function renderBrailleDots(
   ctx: CanvasRenderingContext2D,
   state: BrailleDotState,
   config: Pick<ArtConfig, 'background' | 'dotPrimary' | 'dotSecondary' | 'dotShape' | 'dotScale' | 'depth3d'> &
-    Partial<Pick<ArtConfig, 'contrast' | 'invert' | 'mirrorSide' | 'mirrorOpacity'>>,
+    Partial<Pick<ArtConfig, 'contrast' | 'invert' | 'mirrorSide' | 'mirrorOpacity' | 'density' | 'tilt3d' | 'dispersal'>>,
   width: number,
-  height: number
+  height: number,
+  tiltX = 0,
+  tiltY = 0
 ): void {
   const colors = resolveEffectiveColors(config);
   ctx.fillStyle = colors.background;
   ctx.fillRect(0, 0, width, height);
 
+  const count = state.count;
+  if (count === 0) return;
+
+  const densityFactor = Math.max(0.25, Math.min(2.4, config.density ?? 1.0));
+  const emitMicro = densityFactor > 1.02;
+  const extraFrac = emitMicro ? Math.min(1, (densityFactor - 1.0) / 1.4) : 0;
+  ensureBrailleScratch(emitMicro ? count * 2 : count);
+
   const mirrorSide = config.mirrorSide ?? 'off';
   const mirrorOpacity = Math.max(0.15, Math.min(1, config.mirrorOpacity ?? 0.55));
-  const contrastNorm = Math.max(0.6, Math.min(1.6, (config.contrast ?? 1.08) / 1.08));
+  const depth3d = Math.max(0, Math.min(1, config.depth3d ?? 0));
 
   const { scale, originX, originY } = getBrailleViewportTransform(width, height, mirrorSide);
-  const scaleFactor = Math.min(1.25, Math.max(0.6, config.dotScale / 0.82)) * (0.88 + 0.12 * contrastNorm);
+  const scaleFactor = Math.min(1.55, Math.max(0.42, config.dotScale / 0.78));
   const cellPx = state.cell * scale;
   const rawDot = cellPx * BRAILLE_DOT_FILL * scaleFactor;
-  const dotSize = Math.max(0.55, Math.min(cellPx * 0.9, rawDot));
+  const dotSize = Math.max(0.45, Math.min(cellPx * 1.22, rawDot));
   const shape = config.dotShape;
   const isStroked = shape === 'ring' || shape === 'cross' || shape === 'line';
 
-  // Quantize into 16 shades (ink -> accent) to minimize Canvas draw calls
+  // Quantize into 12 shades x 3 alpha tiers (ink -> accent) to minimize Canvas draw calls
   const shadeCss = new Array<string>(SHADE_STEPS);
   for (let s = 0; s < SHADE_STEPS; s++) {
     const [r, g, b] = mixHexRgb(colors.dotPrimary, colors.dotSecondary, s / (SHADE_STEPS - 1));
     shadeCss[s] = `rgb(${r},${g},${b})`;
-    bucketScratch[s].length = 0;
   }
+  for (let b = 0; b < TOTAL_BUCKETS; b++) bucketScratch[b].length = 0;
 
-  const count = Math.min(state.count, alphaScratch.length);
-  const contrastPow = 1 / contrastNorm;
+  // 3D rotation angles (radians) driven by pointer parallax + depth slider
+  const yaw = tiltX * 0.34 * depth3d;
+  const pitch = -tiltY * 0.28 * depth3d;
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const fov = 3.15;
+  const zScale = 0.48 * depth3d;
+  const halfCW = BRAILLE_CANVAS_W * 0.5;
+  const halfCH = BRAILLE_CANVAS_H * 0.5;
+
+  const thinDensity = densityFactor < 0.995;
+  const microOffset = cellPx * 0.42;
+
   for (let i = 0; i < count; i++) {
+    if (thinDensity && state.quirk[i] > densityFactor) {
+      alphaScratch[i] = 0;
+      continue;
+    }
+    const atX = state.x[i] + state.offX[i];
     const atY = state.y[i] + state.offY[i];
     const edge = Math.min(1, Math.max(0, Math.min(atY / 10, (BRAILLE_CANVAS_H - atY) / 14)));
     const a = state.alpha[i] * state.shown[i] * edge;
-    if (a <= 0.04) continue;
+    if (a <= 0.04) {
+      alphaScratch[i] = 0;
+      continue;
+    }
     alphaScratch[i] = a;
+
+    let lx = atX;
+    let ly = atY;
+    let persp = 1;
+    let depthSize = 1;
+    if (depth3d > 0.01) {
+      const nx = (atX - halfCW) / halfCW;
+      const ny = (atY - halfCH) / halfCH;
+      const pz = state.baseZ[i] * zScale;
+      const x1 = nx * cosY + pz * sinY;
+      const z1 = -nx * sinY + pz * cosY;
+      const y2 = ny * cosP - z1 * sinP;
+      const z2 = ny * sinP + z1 * cosP;
+      const denom = Math.max(1.2, fov - z2);
+      persp = fov / denom;
+      const depthNorm = Math.min(1, Math.max(0, (z2 + 0.55) / 1.1));
+      depthSize = 0.86 + depthNorm * 0.28;
+      lx = halfCW + x1 * persp * halfCW;
+      ly = halfCH + y2 * persp * halfCH;
+    }
+
+    const px = originX + lx * scale;
+    const py = originY + ly * scale;
+    const boost = 1 + Math.min(0.42, state.heat[i] * 0.28);
+    const sz = dotSize * boost * persp * depthSize;
+
+    projXScratch[i] = px;
+    projYScratch[i] = py;
+    projSizeScratch[i] = sz;
+
     const warmth = Math.min(1, state.heat[i]);
     const rawShade = state.tone[i] + (1 - 2 * state.tone[i]) * warmth;
-    const shade = Math.min(1, Math.max(0, Math.pow(Math.max(0, rawShade), contrastPow)));
+    const shade = applyContrastTone(rawShade, config.contrast);
     const sIdx = Math.min(SHADE_STEPS - 1, Math.max(0, Math.round(shade * (SHADE_STEPS - 1))));
-    bucketScratch[sIdx].push(i);
+    const tier = a < 0.45 ? 0 : a < 0.78 ? 1 : 2;
+    const bucketIdx = tier * SHADE_STEPS + sIdx;
+    bucketScratch[bucketIdx].push(i);
+
+    if (emitMicro && state.quirk[i] < extraFrac) {
+      const mIdx = count + i;
+      const ox = (i & 1 ? 1 : -1) * microOffset;
+      const oy = (i & 2 ? 1 : -1) * microOffset;
+      projXScratch[mIdx] = px + ox;
+      projYScratch[mIdx] = py + oy;
+      projSizeScratch[mIdx] = Math.max(0.4, sz * 0.76);
+      bucketScratch[bucketIdx].push(mIdx);
+    }
   }
 
-  // Subtle depth shadow behind touched/elevated dots when 3D depth > 20%
-  if (config.depth3d > 0.2 && count <= 5500) {
-    const shOff = 1.1 + config.depth3d * 2.2;
+  // Subtle depth shadow behind elevated dots when 3D depth > 15%
+  if (depth3d > 0.15) {
+    const shOffX = 1.1 + depth3d * 2.8 + tiltX * 1.4 * depth3d;
+    const shOffY = 1.3 + depth3d * 3.4 + tiltY * 1.4 * depth3d;
+    const shadowStep = count > 6000 ? 3 : 2;
     ctx.fillStyle = colors.dotSecondary;
-    ctx.globalAlpha = Math.min(0.16, config.depth3d * 0.14);
+    ctx.globalAlpha = Math.min(0.18, depth3d * 0.15);
     ctx.beginPath();
-    for (let i = 0; i < count; i += 2) {
+    for (let i = 0; i < count; i += shadowStep) {
       if (alphaScratch[i] < 0.45) continue;
-      const sx = originX + (state.x[i] + state.offX[i]) * scale + shOff;
-      const sy = originY + (state.y[i] + state.offY[i]) * scale + shOff;
-      ctx.rect(sx - dotSize * 0.5, sy - dotSize * 0.5, dotSize, dotSize);
+      const sz = projSizeScratch[i];
+      const sx = projXScratch[i] + shOffX;
+      const sy = projYScratch[i] + shOffY;
+      ctx.rect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
     }
     ctx.fill();
   }
 
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(0.85, dotSize * 0.34);
 
-  const baseAlphaBoost = Math.min(1, 0.72 + 0.22 * contrastNorm);
-  for (let s = 0; s < SHADE_STEPS; s++) {
-    const idxs = bucketScratch[s];
-    if (idxs.length === 0) continue;
-    ctx.fillStyle = shadeCss[s];
-    ctx.strokeStyle = shadeCss[s];
-    ctx.globalAlpha = Math.min(1, baseAlphaBoost * (s >= 10 ? 1.0 : 0.95));
+  for (let tier = 0; tier < ALPHA_TIERS; tier++) {
+    const tierAlpha = computeExposureAlpha(ALPHA_TIER_BASES[tier], config.contrast, config.dotScale);
+    for (let s = 0; s < SHADE_STEPS; s++) {
+      const idxs = bucketScratch[tier * SHADE_STEPS + s];
+      if (idxs.length === 0) continue;
+      ctx.fillStyle = shadeCss[s];
+      ctx.strokeStyle = shadeCss[s];
+      ctx.globalAlpha = tierAlpha;
 
-    ctx.beginPath();
-    for (let k = 0; k < idxs.length; k++) {
-      const i = idxs[k];
-      const px = originX + (state.x[i] + state.offX[i]) * scale;
-      const py = originY + (state.y[i] + state.offY[i]) * scale;
-      const boost = 1 + Math.min(0.42, state.heat[i] * 0.28);
-      drawBrailleShape(ctx, shape, px, py, dotSize * boost);
+      ctx.beginPath();
+      for (let k = 0; k < idxs.length; k++) {
+        const i = idxs[k];
+        drawBrailleShape(ctx, shape, projXScratch[i], projYScratch[i], projSizeScratch[i]);
+      }
+      if (isStroked) ctx.stroke();
+      else ctx.fill();
     }
-    if (isStroked) ctx.stroke();
-    else ctx.fill();
   }
 
   // Optional directional Reflection / Mirror plane (Bottom, Top, Left, Right)
@@ -1225,45 +1419,49 @@ export function renderBrailleDots(
     ctx.rect(layout.mirrorX, layout.mirrorY, layout.mirrorW, layout.mirrorH);
     ctx.clip();
 
-    for (let s = 0; s < SHADE_STEPS; s++) {
-      const idxs = bucketScratch[s];
-      if (idxs.length === 0) continue;
-      ctx.fillStyle = shadeCss[s];
-      ctx.strokeStyle = shadeCss[s];
-      ctx.globalAlpha = Math.min(0.95, mirrorOpacity * 0.86);
+    const mirrorAlphaBase = Math.min(0.95, computeExposureAlpha(mirrorOpacity * 0.86, config.contrast, config.dotScale));
+    for (let tier = 0; tier < ALPHA_TIERS; tier++) {
+      const tierMult = tier === 0 ? 0.45 : tier === 1 ? 0.78 : 1.0;
+      for (let s = 0; s < SHADE_STEPS; s++) {
+        const idxs = bucketScratch[tier * SHADE_STEPS + s];
+        if (idxs.length === 0) continue;
+        ctx.fillStyle = shadeCss[s];
+        ctx.strokeStyle = shadeCss[s];
+        ctx.globalAlpha = Math.min(0.95, mirrorAlphaBase * tierMult);
 
-      ctx.beginPath();
-      for (let k = 0; k < idxs.length; k++) {
-        const i = idxs[k];
-        const px = originX + (state.x[i] + state.offX[i]) * scale;
-        const py = originY + (state.y[i] + state.offY[i]) * scale;
-        let mx = px;
-        let my = py;
-        if (mirrorSide === 'bottom') {
-          const d = Math.max(0, seam - py);
-          const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
-          mx = px + ripple;
-          my = seam + 4 + d * mScale;
-        } else if (mirrorSide === 'top') {
-          const d = Math.max(0, py - seam);
-          const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
-          mx = px + ripple;
-          my = seam - 4 - d * mScale;
-        } else if (mirrorSide === 'right') {
-          const d = Math.max(0, seam - px);
-          const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
-          mx = seam + 4 + d * mScale;
-          my = py + ripple;
-        } else {
-          const d = Math.max(0, px - seam);
-          const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
-          mx = seam - 4 - d * mScale;
-          my = py + ripple;
+        ctx.beginPath();
+        for (let k = 0; k < idxs.length; k++) {
+          const i = idxs[k];
+          const px = projXScratch[i];
+          const py = projYScratch[i];
+          let mx = px;
+          let my = py;
+          if (mirrorSide === 'bottom') {
+            const d = Math.max(0, seam - py);
+            const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
+            mx = px + ripple;
+            my = seam + 4 + d * mScale;
+          } else if (mirrorSide === 'top') {
+            const d = Math.max(0, py - seam);
+            const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
+            mx = px + ripple;
+            my = seam - 4 - d * mScale;
+          } else if (mirrorSide === 'right') {
+            const d = Math.max(0, seam - px);
+            const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
+            mx = seam + 4 + d * mScale;
+            my = py + ripple;
+          } else {
+            const d = Math.max(0, px - seam);
+            const ripple = rippleOn ? Math.sin(d * 0.14 - state.time * 1.9) * (1.2 + d * 0.03) : 0;
+            mx = seam - 4 - d * mScale;
+            my = py + ripple;
+          }
+          drawBrailleShape(ctx, shape, mx, my, projSizeScratch[i] * 0.92);
         }
-        drawBrailleShape(ctx, shape, mx, my, dotSize * 0.92);
+        if (isStroked) ctx.stroke();
+        else ctx.fill();
       }
-      if (isStroked) ctx.stroke();
-      else ctx.fill();
     }
 
     let grad: CanvasGradient;

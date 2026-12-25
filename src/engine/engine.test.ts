@@ -9,6 +9,7 @@ import {
 import {
   createBrailleDotState,
   decodeBrailleShape,
+  getBrailleEffectiveDotCount,
   poseBrailleDots,
   resolveBrailleSceneId,
   stepBrailleDots,
@@ -22,7 +23,10 @@ import {
 } from './customDesigns';
 import { evaluateDensity } from './densityFields';
 import {
+  applyContrastTone,
   buildParticles,
+  computeExposureAlpha,
+  computeScaleExposureFactor,
   createRng,
   getMirrorLayout,
   getParticleChoreographyMeta,
@@ -814,4 +818,219 @@ test('touch defaults match Braille wave feel and all 4 touchReaction modes behav
     assert.ok(Number.isFinite(maxHeat) && maxHeat > 0.05, `Expected Braille ${reaction} heat > 0.05`);
   }
 });
+
+test('buildParticles is invariant to contrast while scale exposure factor stays mild and monotonic', () => {
+  const lowC = buildParticles({ ...DEFAULT_CONFIG, contrast: 0.65, spacing: 9 }, 320, 420);
+  const midC = buildParticles({ ...DEFAULT_CONFIG, contrast: 1.08, spacing: 9 }, 320, 420);
+  const highC = buildParticles({ ...DEFAULT_CONFIG, contrast: 1.7, spacing: 9 }, 320, 420);
+
+  assert.equal(lowC.length, midC.length);
+  assert.equal(midC.length, highC.length);
+  for (let i = 0; i < midC.length; i++) {
+    assert.equal(lowC[i].density, highC[i].density);
+    assert.equal(lowC[i].baseX, highC[i].baseX);
+    assert.equal(lowC[i].baseY, highC[i].baseY);
+  }
+
+  // Mild scale exposure compensation: bounded [0.88, 1.08], optical area strictly increases with scale
+  const scales = [0.35, 0.55, 0.78, 0.95, 1.15];
+  let prevArea = -1;
+  for (const s of scales) {
+    const f = computeScaleExposureFactor(s);
+    assert.ok(f >= 0.88 && f <= 1.08, `Scale exposure factor out of bounds for ${s}: ${f}`);
+    const rel = s / 0.78;
+    const area = rel * rel * f;
+    assert.ok(area > prevArea, `Expected optical area to rise monotonically at scale ${s}`);
+    prevArea = area;
+  }
+
+  // Exposure alpha rises monotonically with contrast at constant scale
+  const aLow = computeExposureAlpha(0.7, 0.65, 0.78);
+  const aMid = computeExposureAlpha(0.7, 1.08, 0.78);
+  const aHigh = computeExposureAlpha(0.7, 1.7, 0.78);
+  assert.ok(aLow < aMid && aMid < aHigh, `Expected ${aLow} < ${aMid} < ${aHigh}`);
+
+  // Centered contrast tone preserves 0.5 midtone and spreads extremes symmetrically
+  assert.ok(Math.abs(applyContrastTone(0.5, 1.7) - 0.5) < 1e-6);
+  assert.ok(applyContrastTone(0.25, 1.7) < applyContrastTone(0.25, 1.08));
+  assert.ok(applyContrastTone(0.75, 1.7) > applyContrastTone(0.75, 1.08));
+});
+
+test('resolveEffectiveColors increases separation monotonically in both normal and inverted modes', () => {
+  const lum = (hex: string) => {
+    const [r, g, b] = parseHexRgb(hex);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  };
+  const sep = (a: string, b: string) => Math.abs(lum(a) - lum(b));
+
+  const palettes = [
+    { name: 'light-normal', background: '#F7FAF2', dotPrimary: '#445C46', dotSecondary: '#7B8B7B', invert: false },
+    { name: 'light-inverted', background: '#F7FAF2', dotPrimary: '#445C46', dotSecondary: '#7B8B7B', invert: true },
+    { name: 'dark-normal', background: '#141915', dotPrimary: '#EAF0E6', dotSecondary: '#85A38A', invert: false },
+    { name: 'dark-inverted', background: '#141915', dotPrimary: '#EAF0E6', dotSecondary: '#85A38A', invert: true },
+  ];
+
+  for (const pal of palettes) {
+    const low = resolveEffectiveColors({ ...pal, contrast: 0.65 });
+    const mid = resolveEffectiveColors({ ...pal, contrast: 1.08 });
+    const high = resolveEffectiveColors({ ...pal, contrast: 1.7 });
+
+    const pLow = sep(low.dotPrimary, low.background);
+    const pMid = sep(mid.dotPrimary, mid.background);
+    const pHigh = sep(high.dotPrimary, high.background);
+    assert.ok(pLow < pMid && pMid < pHigh, `${pal.name} primary separation not monotonic: ${pLow}, ${pMid}, ${pHigh}`);
+
+    const sLow = sep(low.dotSecondary, low.background);
+    const sMid = sep(mid.dotSecondary, mid.background);
+    const sHigh = sep(high.dotSecondary, high.background);
+    assert.ok(sLow < sMid && sMid < sHigh, `${pal.name} secondary separation not monotonic: ${sLow}, ${sMid}, ${sHigh}`);
+  }
+});
+
+test('brailleDotEngine honors dispersal, springStiffness, seed, tilt3d/depth3d, and density dot counts', () => {
+  const angel = BRAILLE_DESIGNS.find((d) => d.id === 'winged-angel')!;
+  const stateA = createBrailleDotState(angel.text, 'god', 1400, 101);
+  const stateB = createBrailleDotState(angel.text, 'god', 1400, 999);
+
+  // Seed changes deterministic scatter vectors
+  let diffScatter = 0;
+  for (let i = 0; i < stateA.count; i++) {
+    diffScatter += Math.abs(stateA.scatterX[i] - stateB.scatterX[i]);
+  }
+  assert.ok(diffScatter > 1, 'Expected different seeds to vary scatterX vectors');
+
+  // Density dot count scales monotonically
+  const cLow = getBrailleEffectiveDotCount(stateA.count, 0.4);
+  const cMid = getBrailleEffectiveDotCount(stateA.count, 1.0);
+  const cHigh = getBrailleEffectiveDotCount(stateA.count, 1.8);
+  assert.ok(cLow < cMid && cMid < cHigh, `Expected ${cLow} < ${cMid} < ${cHigh}`);
+
+  // Dispersal moves dots toward scatter target; stiffer spring moves farther in the same steps
+  const soft = createBrailleDotState(angel.text, 'god', 1000, 77);
+  const stiff = createBrailleDotState(angel.text, 'god', 1000, 77);
+  const ptrSoft = { touching: false, x: 180, y: 200, waves: [], tiltX: 0, tiltY: 0 };
+  const ptrStiff = { touching: false, x: 180, y: 200, waves: [], tiltX: 0, tiltY: 0 };
+  for (let f = 0; f < 4; f++) {
+    stepBrailleDots(soft, ptrSoft, 0.016, 0, 64, 6500, 'repel', 'wave', {
+      dispersal: 0.9,
+      springStiffness: 0.025,
+      tilt3d: true,
+      depth3d: 0.8,
+    });
+    stepBrailleDots(stiff, ptrStiff, 0.016, 0, 64, 6500, 'repel', 'wave', {
+      dispersal: 0.9,
+      springStiffness: 0.2,
+      tilt3d: true,
+      depth3d: 0.8,
+    });
+  }
+  const avgOffSoft = soft.offX.reduce((acc, v) => acc + Math.abs(v), 0) / soft.count;
+  const avgOffStiff = stiff.offX.reduce((acc, v) => acc + Math.abs(v), 0) / stiff.count;
+  assert.ok(avgOffSoft > 0.1 && avgOffStiff > avgOffSoft, `Expected stiff (${avgOffStiff}) > soft (${avgOffSoft}) > 0.1`);
+
+  // Touching with tilt3d enabled updates damped camera tilt
+  const ptrTilt = { touching: true, x: 340, y: 60, waves: [], tiltX: 0, tiltY: 0 };
+  stepBrailleDots(stateA, ptrTilt, 0.03, 0, 64, 6500, 'repel', 'wave', {
+    tilt3d: true,
+    depth3d: 0.85,
+  });
+  assert.ok(ptrTilt.tiltX > 0.05 && ptrTilt.tiltY < -0.05, `Expected tiltX>0, tiltY<0, got (${ptrTilt.tiltX}, ${ptrTilt.tiltY})`);
+});
+
+test('generateBrailleSvgFiles supports all 8 shapes and reflects contrast, invert, density, dispersal, and mirror', () => {
+  const lotus = BRAILLE_DESIGNS.find((d) => d.id === 'lotus-flower')!;
+  const activeBraille = { id: lotus.id, text: lotus.text };
+
+  const shapeMatchers: Record<string, RegExp> = {
+    square: /<rect x="/,
+    circle: /<circle [^>]*fill="rgb\(/,
+    diamond: /<polygon points="/,
+    triangle: /<polygon points="/,
+    star: /<polygon points="/,
+    ring: /fill="none" stroke="rgb\(/,
+    cross: /<path d="M/,
+    line: /<line x1="/,
+  };
+  for (const meta of PARTICLE_SHAPES) {
+    const [file] = generateExportFiles('svg', { ...DEFAULT_CONFIG, dotShape: meta.id }, null, activeBraille);
+    assert.match(file.code, shapeMatchers[meta.id], `Braille SVG missing geometry for shape ${meta.id}`);
+  }
+
+  const [lowD] = generateExportFiles('svg', { ...DEFAULT_CONFIG, density: 0.4 }, null, activeBraille);
+  const [highD] = generateExportFiles('svg', { ...DEFAULT_CONFIG, density: 1.8 }, null, activeBraille);
+  const countNodes = (svg: string) => (svg.match(/<rect x="/g) ?? []).length;
+  assert.ok(countNodes(lowD.code) < countNodes(highD.code), 'Expected density 0.4 < density 1.8 node count');
+
+  const [disp0] = generateExportFiles('svg', { ...DEFAULT_CONFIG, dispersal: 0 }, null, activeBraille);
+  const [disp1] = generateExportFiles('svg', { ...DEFAULT_CONFIG, dispersal: 0.85 }, null, activeBraille);
+  assert.notEqual(disp0.code, disp1.code, 'Expected dispersal to alter Braille SVG positions');
+
+  const highInvCfg = { ...DEFAULT_CONFIG, invert: true, contrast: 1.65, mirrorSide: 'bottom' as const };
+  const [svgHighInv] = generateExportFiles('svg', highInvCfg, null, activeBraille);
+  const [svgLowInv] = generateExportFiles('svg', { ...highInvCfg, contrast: 0.7 }, null, activeBraille);
+  assert.match(svgHighInv.code, new RegExp(resolveEffectiveColors(highInvCfg).background, 'i'));
+  assert.notEqual(svgHighInv.code, svgLowInv.code, 'Expected contrast change in inverted mode to update Braille SVG');
+  assert.match(svgHighInv.code, /id="reflection"/);
+  assert.match(svgHighInv.code, /data-mirror-side="bottom"/);
+});
+
+test('generateSvgFiles reflects contrast in normal and inverted modes and uses custom field filename', () => {
+  const [normLow] = generateExportFiles('svg', { ...DEFAULT_CONFIG, contrast: 0.65 });
+  const [normHigh] = generateExportFiles('svg', { ...DEFAULT_CONFIG, contrast: 1.7 });
+  assert.notEqual(normLow.code, normHigh.code);
+
+  const invLowCfg = { ...DEFAULT_CONFIG, invert: true, contrast: 0.65 };
+  const invHighCfg = { ...DEFAULT_CONFIG, invert: true, contrast: 1.7 };
+  const [invLow] = generateExportFiles('svg', invLowCfg);
+  const [invHigh] = generateExportFiles('svg', invHighCfg);
+  assert.match(invLow.code, new RegExp(resolveEffectiveColors(invLowCfg).background, 'i'));
+  assert.match(invHigh.code, new RegExp(resolveEffectiveColors(invHighCfg).background, 'i'));
+  assert.notEqual(invLow.code, invHigh.code);
+
+  const customField = {
+    width: 32,
+    height: 32,
+    values: new Float32Array(32 * 32).fill(0.8),
+    label: 'My Sketch Mark.png',
+  };
+  const [customSvg] = generateExportFiles('svg', DEFAULT_CONFIG, customField);
+  assert.equal(customSvg.filename, 'my-sketch-mark.svg');
+});
+
+test('all 5 interactive exports use live contrast/exposure helpers with zero legacy contrastPow/cPow/densityGain bugs', () => {
+  const interactiveFormats: ExportFormat[] = ['compose', 'xml', 'html', 'react', 'dart'];
+  const angel = BRAILLE_DESIGNS.find((d) => d.id === 'winged-angel')!;
+  const activeBraille = { id: angel.id, text: angel.text };
+  const customField = {
+    width: 32,
+    height: 32,
+    values: new Float32Array(32 * 32).fill(0.85),
+    label: 'Studio Emblem',
+  };
+
+  const cases = [
+    { name: 'procedural', field: null, braille: null },
+    { name: 'customField', field: customField, braille: null },
+    { name: 'braille', field: null, braille: activeBraille },
+  ];
+
+  for (const c of cases) {
+    for (const fmt of interactiveFormats) {
+      const files = generateExportFiles(fmt, { ...DEFAULT_CONFIG, touchMode: 'scatter', invert: true, contrast: 1.5 }, c.field, c.braille);
+      const code = files.map((f) => f.code).join('\n');
+      assert.ok(!/\bcontrastPow\b|\bcPow\b|\bdensityGain\b/.test(code), `${c.name}/${fmt} still has legacy contrast/density size coupling`);
+      if (fmt === 'dart') {
+        assert.match(code, /_resolveEffectiveColors/, `${c.name}/dart missing _resolveEffectiveColors`);
+        assert.match(code, /_applyContrastTone/, `${c.name}/dart missing _applyContrastTone`);
+        assert.match(code, /_computeExposureAlpha/, `${c.name}/dart missing _computeExposureAlpha`);
+      } else {
+        assert.match(code, /resolveEffectiveColors/, `${c.name}/${fmt} missing resolveEffectiveColors`);
+        assert.match(code, /applyContrastTone/, `${c.name}/${fmt} missing applyContrastTone`);
+        assert.match(code, /computeExposureAlpha/, `${c.name}/${fmt} missing computeExposureAlpha`);
+      }
+      assert.match(code, /scatter/, `${c.name}/${fmt} missing scatter touch mode`);
+    }
+  }
+});
+
 

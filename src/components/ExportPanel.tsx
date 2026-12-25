@@ -10,6 +10,7 @@ import {
   CustomFieldData,
   ExportFile,
   ExportFormat,
+  QUALITY_CAP_LIMITS,
 } from '../engine/types';
 import { FORMAT_META, generateExportFiles } from '../exporters/codeGenerators';
 import { HighlightedCode } from '../exporters/highlight';
@@ -122,7 +123,7 @@ export function ExportPanel({
           </div>
           <div className="flex-1 min-h-[260px] p-3">
             <iframe
-              key={`${config.preset}-${config.seed}-${config.palette}-${config.dotShape}-${config.invert}-${config.mirrorSide}-${Math.round(config.dispersal * 10)}-${config.spacing}`}
+              key={`${activeBraille?.id ?? ''}-${customField?.label ?? ''}-${config.preset}-${config.seed}-${config.palette}-${config.dotShape}-${config.invert}-${config.mirrorSide}-${config.mirrorOpacity}-${config.dispersal}-${config.spacing}-${config.density}-${config.dotScale}-${config.contrast}-${config.depth3d}-${config.tilt3d}-${config.touchMode}-${config.touchReaction}-${config.springStiffness}-${config.waveSpeed}-${config.qualityCap}-${config.playing}`}
               title="HTML/CSS Export Live Preview"
               srcDoc={activeFile.code}
               sandbox="allow-scripts"
@@ -186,6 +187,7 @@ export function ExportPanel({
                   sceneId={sceneId}
                   config={config}
                   interactive
+                  maxDots={QUALITY_CAP_LIMITS[config.qualityCap]}
                   replayKey={replayKey}
                   testId="txt-dot-preview"
                   className="w-full h-full"
@@ -280,6 +282,8 @@ export function ExportPanel({
                 sceneId={resolveBrailleSceneId(activeBraille.id)}
                 config={config}
                 interactive
+                maxDots={QUALITY_CAP_LIMITS[config.qualityCap]}
+                showOverlay={config.showOverlayMockup}
                 replayKey={replayKey}
                 className={format !== 'react' ? 'w-full h-[calc(100%-20px)]' : 'w-full h-full'}
               />

@@ -715,13 +715,25 @@ export function applyContrastTone(shade: number, contrast = 1.08): number {
 }
 
 /**
+ * Subtle relative exposure balance for particle scale (neutral default 0.78 -> 1.0).
+ * Keeps tiny dots crisp and stops oversized dots from overwhelming tonal contrast,
+ * while net optical area (scale^2 * factor) still increases monotonically with dotScale.
+ */
+export function computeScaleExposureFactor(dotScale = 0.78): number {
+  const safe = Number.isFinite(dotScale) ? dotScale : 0.78;
+  const rel = Math.max(0.4, Math.min(1.6, safe / 0.78));
+  return Math.max(0.88, Math.min(1.08, 1.0 - (rel - 1.0) * 0.14));
+}
+
+/**
  * Computes exposure alpha multiplier for both normal and inverted polarities.
  * Lower contrast softens exposure; higher contrast delivers crisp full-exposure punch.
  */
-export function computeExposureAlpha(baseAlpha: number, contrast = 1.08): number {
+export function computeExposureAlpha(baseAlpha: number, contrast = 1.08, dotScale = 0.78): number {
   const c = computeContrastNorm(contrast);
-  const gain = Math.min(1.22, Math.max(0.46, 0.94 + (c - 1.0) * 0.62));
-  return Math.min(1, Math.max(0.16, baseAlpha * gain));
+  const contrastGain = Math.min(1.42, Math.max(0.48, 1.0 + (c - 1.0) * 0.78));
+  const scaleMod = computeScaleExposureFactor(dotScale);
+  return Math.min(1, Math.max(0.14, baseAlpha * contrastGain * scaleMod));
 }
 
 function shiftRgbContrast(
@@ -777,18 +789,20 @@ export function resolveEffectiveColors(
     const effBgLum = (0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2]) / 255;
     const isLightBg = effBgLum >= 0.45;
     if (delta > 0) {
-      // High contrast: push foreground exposure away from background & clarify paper/ground
-      const amt = Math.min(0.68, delta * 0.72);
-      const bgPole: [number, number, number] = isLightBg ? [255, 255, 255] : [6, 8, 7];
-      const inkPole: [number, number, number] = isLightBg ? [8, 10, 9] : [255, 255, 252];
-      bgRgb = shiftRgbContrast(bgRgb, bgPole, amt * 0.36);
+      // High contrast: push foreground & secondary exposure away from background & clarify ground
+      const amt = Math.min(0.76, delta * 0.92);
+      const bgPole: [number, number, number] = isLightBg ? [255, 255, 255] : [4, 6, 5];
+      const inkPole: [number, number, number] = isLightBg ? [6, 8, 7] : [255, 255, 252];
+      bgRgb = shiftRgbContrast(bgRgb, bgPole, amt * 0.48);
       pRgb = shiftRgbContrast(pRgb, inkPole, amt);
-      sRgb = shiftRgbContrast(sRgb, bgRgb, amt * 0.35);
+      sRgb = shiftRgbContrast(sRgb, inkPole, amt * 0.34);
     } else {
-      // Low contrast: soften exposure by gently pulling foreground & secondary toward ground
-      const amt = Math.min(0.55, -delta * 0.82);
+      // Low contrast: soften exposure by gently pulling ground toward mid-gray and ink toward ground
+      const amt = Math.min(0.66, -delta * 1.18);
+      const midGray: [number, number, number] = isLightBg ? [208, 210, 206] : [54, 58, 55];
+      bgRgb = shiftRgbContrast(bgRgb, midGray, amt * 0.24);
       pRgb = shiftRgbContrast(pRgb, bgRgb, amt * 0.68);
-      sRgb = shiftRgbContrast(sRgb, bgRgb, amt * 0.46);
+      sRgb = shiftRgbContrast(sRgb, bgRgb, amt * 0.52);
     }
   }
 
@@ -1195,8 +1209,9 @@ export function renderParticlesToCanvas(
 
     ctx.fillStyle = colorStr;
     ctx.strokeStyle = colorStr;
-    const bucketExposure = (dispersal > 0.5 ? 0.8 : 0.92) * (s >= 8 ? 1.0 : 0.92);
-    ctx.globalAlpha = computeExposureAlpha(bucketExposure, config.contrast);
+    const baseLayerAlpha = dispersal > 0.5 ? 0.82 : 0.94;
+    const toneWeight = 1.0 - t * 0.14;
+    ctx.globalAlpha = computeExposureAlpha(baseLayerAlpha * toneWeight, config.contrast, config.dotScale);
     ctx.lineWidth = Math.max(0.8, baseRadius * (shape === 'line' ? 0.46 : 0.36));
 
     ctx.beginPath();
@@ -1236,7 +1251,7 @@ export function renderParticlesToCanvas(
 
       ctx.fillStyle = colorStr;
       ctx.strokeStyle = colorStr;
-      ctx.globalAlpha = Math.min(0.95, mirrorOpacity * 0.86);
+      ctx.globalAlpha = Math.min(0.95, computeExposureAlpha(mirrorOpacity * 0.86, config.contrast, config.dotScale));
       ctx.lineWidth = Math.max(0.75, baseRadius * (shape === 'line' ? 0.44 : 0.34));
 
       ctx.beginPath();

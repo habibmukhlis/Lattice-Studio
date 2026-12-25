@@ -1,4 +1,5 @@
 import { evaluateDensity } from './densityFields';
+import { applyContrastTone } from './particles';
 import { ArtConfig, CustomFieldData } from './types';
 
 export interface BrailleDesign {
@@ -506,41 +507,115 @@ export function decodeBrailleToField(text: string, label: string): CustomFieldDa
  * Generates a pure design-only .txt file containing ONLY the selected artwork's
  * dot/Braille pattern (no code, no wrappers, no metadata headers).
  */
-export function fieldToBrailleTxt(field: CustomFieldData, targetCols = 64): string {
-  const aspect = field.height / Math.max(1, field.width);
-  const rows = Math.max(8, Math.round((targetCols * 2 * aspect) / 4));
-  const pxW = targetCols * 2;
-  const pxH = rows * 4;
-  const threshold = 0.22;
+function renderGridToBrailleTxt(
+  rawGrid: Float32Array,
+  pxW: number,
+  pxH: number,
+  targetCols: number,
+  rows: number,
+  contrast: number,
+  density: number
+): string {
+  // Tone-map with centered contrast and slight edge emphasis so silhouettes stay crisp
+  // while midtones turn into airy stippled Braille gradients instead of solid blocks.
+  const buf = new Float32Array(pxW * pxH);
+  const densityBias = Math.max(0.55, Math.min(1.45, 0.78 + (density - 1.0) * 0.28));
 
-  const sample = (px: number, py: number): boolean => {
-    const u = (px / Math.max(1, pxW - 1)) * (field.width - 1);
-    const v = (py / Math.max(1, pxH - 1)) * (field.height - 1);
-    const x = Math.min(field.width - 1, Math.max(0, Math.round(u)));
-    const y = Math.min(field.height - 1, Math.max(0, Math.round(v)));
-    return field.values[y * field.width + x] >= threshold;
-  };
+  for (let y = 0; y < pxH; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(pxH - 1, y + 1);
+    for (let x = 0; x < pxW; x++) {
+      const idx = y * pxW + x;
+      const raw = rawGrid[idx];
+      if (raw <= 0.03) {
+        buf[idx] = 0;
+        continue;
+      }
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(pxW - 1, x + 1);
+      const gx = rawGrid[y * pxW + xp] - rawGrid[y * pxW + xm];
+      const gy = rawGrid[yp * pxW + x] - rawGrid[ym * pxW + x];
+      const edge = Math.min(1, Math.hypot(gx, gy) * 1.9);
+      const toned = applyContrastTone(raw, contrast);
+      buf[idx] = Math.min(0.98, Math.max(0, toned * 0.82 * densityBias + edge * 0.42));
+    }
+  }
+
+  // Atkinson error-diffusion dithering preserves highlights and negative space
+  const lit = new Uint8Array(pxW * pxH);
+  const thresh = 0.5;
+  for (let y = 0; y < pxH; y++) {
+    for (let x = 0; x < pxW; x++) {
+      const idx = y * pxW + x;
+      const oldVal = buf[idx];
+      const newVal = oldVal >= thresh ? 1 : 0;
+      lit[idx] = newVal;
+      const err = (oldVal - newVal) / 8;
+      if (err === 0) continue;
+      if (x + 1 < pxW) buf[idx + 1] += err;
+      if (x + 2 < pxW) buf[idx + 2] += err;
+      if (y + 1 < pxH) {
+        const r1 = (y + 1) * pxW;
+        if (x > 0) buf[r1 + x - 1] += err;
+        buf[r1 + x] += err;
+        if (x + 1 < pxW) buf[r1 + x + 1] += err;
+      }
+      if (y + 2 < pxH) buf[(y + 2) * pxW + x] += err;
+    }
+  }
 
   const outLines: string[] = [];
   for (let r = 0; r < rows; r++) {
     let line = '';
+    const by = r * 4;
     for (let c = 0; c < targetCols; c++) {
-      let bits = 0;
       const bx = c * 2;
-      const by = r * 4;
-      if (sample(bx, by)) bits |= 0x01;
-      if (sample(bx, by + 1)) bits |= 0x02;
-      if (sample(bx, by + 2)) bits |= 0x04;
-      if (sample(bx, by + 3)) bits |= 0x40;
-      if (sample(bx + 1, by)) bits |= 0x08;
-      if (sample(bx + 1, by + 1)) bits |= 0x10;
-      if (sample(bx + 1, by + 2)) bits |= 0x20;
-      if (sample(bx + 1, by + 3)) bits |= 0x80;
+      let bits = 0;
+      if (lit[by * pxW + bx]) bits |= 0x01;
+      if (lit[(by + 1) * pxW + bx]) bits |= 0x02;
+      if (lit[(by + 2) * pxW + bx]) bits |= 0x04;
+      if (lit[(by + 3) * pxW + bx]) bits |= 0x40;
+      if (lit[by * pxW + bx + 1]) bits |= 0x08;
+      if (lit[(by + 1) * pxW + bx + 1]) bits |= 0x10;
+      if (lit[(by + 2) * pxW + bx + 1]) bits |= 0x20;
+      if (lit[(by + 3) * pxW + bx + 1]) bits |= 0x80;
       line += String.fromCharCode(0x2800 + bits);
     }
     outLines.push(line);
   }
   return outLines.join('\n');
+}
+
+export function fieldToBrailleTxt(
+  field: CustomFieldData,
+  targetCols = 64,
+  options?: { contrast?: number; density?: number }
+): string {
+  const aspect = field.height / Math.max(1, field.width);
+  const rows = Math.max(8, Math.round((targetCols * 2 * aspect) / 4));
+  const pxW = targetCols * 2;
+  const pxH = rows * 4;
+  const contrast = options?.contrast ?? 1.08;
+  const density = options?.density ?? 1.0;
+
+  const rawGrid = new Float32Array(pxW * pxH);
+  for (let py = 0; py < pxH; py++) {
+    const v = (py / Math.max(1, pxH - 1)) * (field.height - 1);
+    const y0 = Math.floor(v);
+    const y1 = Math.min(field.height - 1, y0 + 1);
+    const fy = v - y0;
+    for (let px = 0; px < pxW; px++) {
+      const u = (px / Math.max(1, pxW - 1)) * (field.width - 1);
+      const x0 = Math.floor(u);
+      const x1 = Math.min(field.width - 1, x0 + 1);
+      const fx = u - x0;
+      const top = field.values[y0 * field.width + x0] * (1 - fx) + field.values[y0 * field.width + x1] * fx;
+      const bot = field.values[y1 * field.width + x0] * (1 - fx) + field.values[y1 * field.width + x1] * fx;
+      rawGrid[py * pxW + px] = top * (1 - fy) + bot * fy;
+    }
+  }
+
+  return renderGridToBrailleTxt(rawGrid, pxW, pxH, targetCols, rows, contrast, density);
 }
 
 /**
@@ -552,36 +627,16 @@ export function configToBrailleTxt(config: ArtConfig, targetCols = 64): string {
   const rows = Math.max(10, Math.round((targetCols * 2 * aspect) / 4));
   const pxW = targetCols * 2;
   const pxH = rows * 4;
-  const powExp = 1 / Math.max(0.4, config.contrast);
-  const threshold = 0.24;
 
-  const sample = (px: number, py: number): boolean => {
-    const nx = ((px + 0.5) / pxW) * 2 - 1;
+  const rawGrid = new Float32Array(pxW * pxH);
+  for (let py = 0; py < pxH; py++) {
     const ny = ((py + 0.5) / pxH) * 2 - 1;
-    const raw = evaluateDensity(config.preset, nx, ny, config.seed);
-    if (raw <= 0.04) return false;
-    return Math.pow(raw, powExp) >= threshold;
-  };
-
-  const outLines: string[] = [];
-  for (let r = 0; r < rows; r++) {
-    let line = '';
-    for (let c = 0; c < targetCols; c++) {
-      let bits = 0;
-      const bx = c * 2;
-      const by = r * 4;
-      if (sample(bx, by)) bits |= 0x01;
-      if (sample(bx, by + 1)) bits |= 0x02;
-      if (sample(bx, by + 2)) bits |= 0x04;
-      if (sample(bx, by + 3)) bits |= 0x40;
-      if (sample(bx + 1, by)) bits |= 0x08;
-      if (sample(bx + 1, by + 1)) bits |= 0x10;
-      if (sample(bx + 1, by + 2)) bits |= 0x20;
-      if (sample(bx + 1, by + 3)) bits |= 0x80;
-      line += String.fromCharCode(0x2800 + bits);
+    for (let px = 0; px < pxW; px++) {
+      const nx = ((px + 0.5) / pxW) * 2 - 1;
+      rawGrid[py * pxW + px] = evaluateDensity(config.preset, nx, ny, config.seed);
     }
-    outLines.push(line);
   }
-  return outLines.join('\n');
+
+  return renderGridToBrailleTxt(rawGrid, pxW, pxH, targetCols, rows, config.contrast, config.density);
 }
 

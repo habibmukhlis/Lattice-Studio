@@ -1,12 +1,15 @@
 import { resolveEffectiveColors } from '../engine/particles';
 import { ArtConfig, CustomFieldData, ExportFile, PresetId } from '../engine/types';
 import {
+  dartColorContrastHelpers,
   dartCustomDensityFn,
   dartPoseFn,
   encodeCustomFieldGrid,
   getExportMaxParticles,
+  jsColorContrastHelpers,
   jsCustomDensityFn,
   jsPoseFn,
+  kotlinColorContrastHelpers,
   kotlinCustomDensityFn,
   kotlinPoseFn,
   toExportPascal,
@@ -141,7 +144,6 @@ export function generateParityComposeFiles(
 ): ExportFile[] {
   const customGrid = customField ? encodeCustomFieldGrid(customField, 48) : null;
   const name = customGrid ? customGrid.classStem : toExportPascal(config.preset);
-  const colors = resolveEffectiveColors(config);
   const maxParticles = getExportMaxParticles(config);
   const densityFn = customGrid ? kotlinCustomDensityFn(customGrid) : kotlinPresetDensity(config.preset);
   const poseFn = kotlinPoseFn(config.preset, Boolean(customGrid));
@@ -196,11 +198,14 @@ fun ${name}Canvas(
     waveSpeed: Float = ${config.waveSpeed.toFixed(2)}f,
     maxParticles: Int = ${maxParticles},
     seed: Int = ${config.seed},
-    backgroundColor: Color = ${hexToKotlinColor(colors.background)},
-    dotPrimary: Color = ${hexToKotlinColor(colors.dotPrimary)},
-    dotSecondary: Color = ${hexToKotlinColor(colors.dotSecondary)},
+    backgroundColor: Color = ${hexToKotlinColor(config.background)},
+    dotPrimary: Color = ${hexToKotlinColor(config.dotPrimary)},
+    dotSecondary: Color = ${hexToKotlinColor(config.dotSecondary)},
     playing: Boolean = ${config.playing}
 ) {
+    val (effBg, effPrimary, effSecondary) = remember(backgroundColor, dotPrimary, dotSecondary, invert, contrast) {
+        resolveEffectiveColors(backgroundColor, dotPrimary, dotSecondary, invert, contrast)
+    }
     var frameTick by remember { mutableLongStateOf(0L) }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -209,9 +214,9 @@ fun ${name}Canvas(
     var tiltY by remember { mutableFloatStateOf(0f) }
     val waves = remember { mutableStateListOf<TapWave>() }
 
-    val field = remember(canvasSize, spacingDp, densityScale, contrast, maxParticles, seed) {
+    val field = remember(canvasSize, spacingDp, densityScale, maxParticles, seed) {
         if (canvasSize.width == 0 || canvasSize.height == 0) null
-        else buildDotField(canvasSize.width, canvasSize.height, spacingDp, densityScale, contrast, maxParticles, seed)
+        else buildDotField(canvasSize.width, canvasSize.height, spacingDp, densityScale, maxParticles, seed)
     }
 
     LaunchedEffect(field, playing, dispersal, touchMode, touchReaction, touchStrength, springStiffness, waveSpeed, tilt3d) {
@@ -257,18 +262,26 @@ fun ${name}Canvas(
                     val ty = state.scatterY[i] * dispersal
                     var ax = (tx - state.offX[i]) * stiffness
                     var ay = (ty - state.offY[i]) * stiffness
-                    val cx = state.baseX[i] + state.offX[i]
-                    val cy = state.baseY[i] + state.offY[i]
+                    val pose = poseOffset(state.baseX[i], state.baseY[i], if (animAmp > 0f) elapsedSec * (0.35f + animAmp * 1.15f) else 0f)
+                    val cx = state.baseX[i] + pose.x + state.offX[i]
+                    val cy = state.baseY[i] + pose.y + state.offY[i]
 
                     if (p != null) {
                         val dx = cx - p.x; val dy = cy - p.y
                         val dist = hypot(dx, dy)
                         if (dist < touchR && dist > 1e-4f) {
                             val falloff = 1f - dist / touchR
-                            val dir = if (touchMode == "attract") -1f else 1f
-                            val force = falloff * falloff * touchStrength * 4.4f * dir
-                            ax += (dx / dist) * force
-                            ay += (dy / dist) * force
+                            val ux = dx / dist; val uy = dy / dist
+                            val force = falloff * falloff * touchStrength * 4.4f
+                            when (touchMode) {
+                                "attract" -> { ax -= ux * force * 0.7f; ay -= uy * force * 0.7f }
+                                "scatter" -> {
+                                    val swirl = (state.jitter[i] - 0.5f) * 2.6f
+                                    ax += (ux * 0.85f - uy * swirl * 0.45f) * force * 1.15f
+                                    ay += (uy * 0.85f + ux * swirl * 0.45f) * force * 1.15f
+                                }
+                                else -> { ax += ux * force; ay += uy * force }
+                            }
                             state.heat[i] = max(state.heat[i], falloff * 1.25f)
                         }
                     }
@@ -284,11 +297,13 @@ fun ${name}Canvas(
                             val near = (1f - off / wBand)
                             val mod = when (touchReaction) {
                                 "ripple" -> sin((delta / wBand) * PI.toFloat() * 2.5f)
-                                "scatter" -> 0.6f + (i % 7) * 0.14f
+                                "scatter" -> 0.55f + state.jitter[i] * 0.9f
                                 else -> 1f
                             }
-                            ax += (dx / dist) * near * mod * wForce * touchStrength
-                            ay += (dy / dist) * near * mod * wForce * touchStrength
+                            val swirl = if (touchReaction == "scatter") (state.jitter[i] - 0.5f) * 1.8f else 0f
+                            val ux = dx / dist; val uy = dy / dist
+                            ax += (ux - uy * swirl * 0.35f) * near * mod * wForce * touchStrength
+                            ay += (uy + ux * swirl * 0.35f) * near * mod * wForce * touchStrength
                             state.heat[i] = max(state.heat[i], near * if (touchReaction == "pulse") 1.2f else 0.95f)
                         }
                     }
@@ -305,7 +320,7 @@ fun ${name}Canvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .background(backgroundColor)
+            .background(effBg)
             .pointerInput(mirrorSide) {
                 detectTapGestures { offset ->
                     val rect = primaryRect(size.width.toFloat(), size.height.toFloat(), mirrorSide)
@@ -348,12 +363,14 @@ fun ${name}Canvas(
         canvasSize = IntSize(w.toInt(), h.toInt())
         val state = field ?: return@Canvas
         val rect = primaryRect(w, h, mirrorSide)
+        val sizeRatio = if (mirrorSide == "off") 1f else min(rect.width / max(1f, w), rect.height / max(1f, h))
         val densityRad = 1f / max(0.45f, densityScale).pow(0.28f)
-        val baseR = max(0.6f, spacingDp * 0.44f * dotScale * densityRad)
+        val baseR = max(0.55f, spacingDp * 0.44f * dotScale * densityRad * (0.35f + 0.65f * sizeRatio))
         val animAmp = (waveSpeed * 0.5f).coerceIn(0f, 1f)
         val rate = if (animAmp > 0f) 0.35f + animAmp * 1.15f else 0f
         val yaw = tiltX * 0.32f * depth3d
         val pitch = -tiltY * 0.26f * depth3d
+        val baseLayerAlpha = if (dispersal > 0.5f) 0.82f else 0.94f
 
         for (i in 0 until state.count) {
             val shown = state.shown[i]
@@ -367,9 +384,13 @@ fun ${name}Canvas(
             val cx = rect.left + (rx + 1f) * 0.5f * rect.width
             val cy = rect.top + (ry + 1f) * 0.5f * rect.height
             val r = max(0.5f, baseR * (0.48f + state.density[i] * 0.62f) * (0.35f + shown * 0.65f) * (1f + state.heat[i] * 0.26f))
-            val shade = (state.tintMix[i] * 0.72f + (1f - 2f * state.tintMix[i] * 0.72f) * state.heat[i].coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            val tint = lerp(dotPrimary, dotSecondary, shade)
-            drawLatticeShape(dotShape, cx, cy, r, tint, 0.9f)
+            val baseTone = state.tintMix[i] * 0.72f
+            val warmth = state.heat[i].coerceIn(0f, 1f)
+            val rawShade = baseTone + (1f - 2f * baseTone) * warmth
+            val shade = applyContrastTone(rawShade, contrast)
+            val tint = lerp(effPrimary, effSecondary, shade)
+            val dotAlpha = computeExposureAlpha(baseLayerAlpha * (1f - shade * 0.14f), contrast, dotScale)
+            drawLatticeShape(dotShape, cx, cy, r, tint, dotAlpha)
 
             if (mirrorSide != "off") {
                 var mx = cx; var my = cy; var fade = 1f
@@ -379,11 +400,10 @@ fun ${name}Canvas(
                     "right" -> { val seam = w * 0.56f; val d = max(0f, seam - cx); mx = seam + 4f + d * 0.78f; fade = (1f - d / max(1f, rect.width * 0.92f)).coerceIn(0f, 1f) }
                     else -> { val seam = w * 0.44f; val d = max(0f, cx - seam); mx = seam - 4f - d * 0.78f; fade = (1f - d / max(1f, rect.width * 0.92f)).coerceIn(0f, 1f) }
                 }
-                val ma = mirrorOpacity * fade * 0.85f
+                val ma = min(0.95f, computeExposureAlpha(mirrorOpacity * fade * 0.86f, contrast, dotScale))
                 if (ma > 0.04f) drawLatticeShape(dotShape, mx, my, r * 0.92f, tint, ma)
             }
         }
-        val _inv = invert
     }
 }
 
@@ -396,8 +416,10 @@ private class DotField(
     val offX: FloatArray, val offY: FloatArray,
     val vx: FloatArray, val vy: FloatArray,
     val density: FloatArray, val tintMix: FloatArray,
-    val heat: FloatArray, val wait: FloatArray, val shown: FloatArray
+    val jitter: FloatArray, val heat: FloatArray, val wait: FloatArray, val shown: FloatArray
 )
+
+${kotlinColorContrastHelpers(true)}
 
 private fun primaryRect(w: Float, h: Float, mirrorSide: String): Rect = when (mirrorSide) {
     "bottom" -> Rect((w - w * 0.62f) * 0.5f, 0f, (w + w * 0.62f) * 0.5f, h * 0.62f)
@@ -424,42 +446,46 @@ ${densityFn}
 
 ${poseFn}
 
-private fun buildDotField(w: Int, h: Int, spacing: Float, densityScale: Float, contrast: Float, maxParticles: Int, seed: Int): DotField {
-    val step = max(2.6f, spacing / sqrt(densityScale.coerceIn(0.25f, 2.4f)))
+private fun buildDotField(w: Int, h: Int, spacing: Float, densityScale: Float, maxParticles: Int, seed: Int): DotField {
+    val dFactor = densityScale.coerceIn(0.25f, 2.4f)
+    val step = max(2.6f, spacing / sqrt(dFactor))
     var cols = max(16, (w / step).toInt()); var rows = max(16, (h / step).toInt())
     if (cols * rows > maxParticles * 1.65f) {
         val sc = sqrt((cols * rows) / (maxParticles * 1.65f))
         cols = max(16, (cols / sc).toInt()); rows = max(16, (rows / sc).toInt())
     }
     val rng = Random(seed)
-    val cPow = 1f / max(0.4f, contrast)
+    val rawThresh = max(0.015f, 0.055f - dFactor * 0.02f)
     val bx = ArrayList<Float>(); val by = ArrayList<Float>()
     val sx = ArrayList<Float>(); val sy = ArrayList<Float>()
     val dn = ArrayList<Float>(); val tm = ArrayList<Float>()
-    val wt = ArrayList<Float>()
+    val jt = ArrayList<Float>(); val wt = ArrayList<Float>()
     for (r in 0 until rows) {
         val ny = ((r + 0.5f) / rows) * 2f - 1f
         for (c in 0 until cols) {
             val nx = ((c + 0.5f) / cols) * 2f - 1f
             val raw = evaluateDensity(nx, ny, seed)
-            if (raw <= 0.04f) continue
-            val d = raw.pow(cPow)
+            if (raw <= rawThresh) continue
+            val d = raw.coerceIn(0.001f, 1f)
             val ang = rng.nextFloat() * PI.toFloat() * 2f
             val sp = (0.04f + rng.nextFloat().pow(0.72f) * 0.24f) * (1.18f - d * 0.45f)
             bx.add(nx); by.add(ny); sx.add(cos(ang) * sp); sy.add(sin(ang) * sp)
             dn.add(d); tm.add((1f - d * 0.9f + (rng.nextFloat() - 0.5f) * 0.35f).coerceIn(0f, 1f))
+            jt.add(rng.nextFloat())
             wt.add(hypot(nx, ny) * 0.36f + rng.nextFloat() * 0.08f)
         }
     }
-    val n = min(bx.size, maxParticles)
+    val total = bx.size
+    val n = min(total, maxParticles)
+    val idxAt: (Int) -> Int = { i -> if (total > maxParticles) (i.toLong() * total / maxParticles).toInt() else i }
     return DotField(
         n,
-        FloatArray(n) { bx[it] }, FloatArray(n) { by[it] },
-        FloatArray(n) { sx[it] }, FloatArray(n) { sy[it] },
-        FloatArray(n) { sx[it] * 0.65f }, FloatArray(n) { sy[it] * 0.65f },
+        FloatArray(n) { bx[idxAt(it)] }, FloatArray(n) { by[idxAt(it)] },
+        FloatArray(n) { sx[idxAt(it)] }, FloatArray(n) { sy[idxAt(it)] },
+        FloatArray(n) { sx[idxAt(it)] * 0.65f }, FloatArray(n) { sy[idxAt(it)] * 0.65f },
         FloatArray(n), FloatArray(n),
-        FloatArray(n) { dn[it] }, FloatArray(n) { tm[it] },
-        FloatArray(n), FloatArray(n) { wt[it] }, FloatArray(n) { 0f }
+        FloatArray(n) { dn[idxAt(it)] }, FloatArray(n) { tm[idxAt(it)] },
+        FloatArray(n) { jt[idxAt(it)] }, FloatArray(n), FloatArray(n) { wt[idxAt(it)] }, FloatArray(n) { 0f }
     )
 }
 `;
@@ -490,8 +516,9 @@ export function generateParityXmlFiles(
         android:id="@+id/generative_canvas"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:dotPrimaryColor="${hexToXmlColor(colors.dotPrimary)}"
-        app:dotSecondaryColor="${hexToXmlColor(colors.dotSecondary)}"
+        app:backgroundColor="${hexToXmlColor(config.background)}"
+        app:dotPrimaryColor="${hexToXmlColor(config.dotPrimary)}"
+        app:dotSecondaryColor="${hexToXmlColor(config.dotSecondary)}"
         app:dotShape="${config.dotShape}"
         app:dotSpacing="${config.spacing}dp"
         app:dotDensity="${config.density.toFixed(2)}"
@@ -517,6 +544,7 @@ export function generateParityXmlFiles(
   const attrsXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <declare-styleable name="${name}View">
+        <attr name="backgroundColor" format="color" />
         <attr name="dotPrimaryColor" format="color" />
         <attr name="dotSecondaryColor" format="color" />
         <attr name="dotShape" format="enum">
@@ -614,8 +642,9 @@ class ${name}View @JvmOverloads constructor(
     var maxParticles: Int = ${maxParticles}
     var artSeed: Int = ${config.seed}
 
-    private val primaryColor = Color.parseColor("${hexToXmlColor(colors.dotPrimary)}")
-    private val secondaryColor = Color.parseColor("${hexToXmlColor(colors.dotSecondary)}")
+    var backgroundColorHex: Int = Color.parseColor("${hexToXmlColor(config.background)}")
+    var primaryColor: Int = Color.parseColor("${hexToXmlColor(config.dotPrimary)}")
+    var secondaryColor: Int = Color.parseColor("${hexToXmlColor(config.dotSecondary)}")
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val waves = ArrayList<TapWave>()
@@ -625,11 +654,13 @@ class ${name}View @JvmOverloads constructor(
     private var sx = FloatArray(0); private var sy = FloatArray(0)
     private var ox = FloatArray(0); private var oy = FloatArray(0)
     private var vx = FloatArray(0); private var vy = FloatArray(0)
-    private var dn = FloatArray(0); private var tm = FloatArray(0)
+    private var dn = FloatArray(0); private var tm = FloatArray(0); private var jt = FloatArray(0)
     private var heat = FloatArray(0); private var wait = FloatArray(0); private var shown = FloatArray(0)
     private var elapsed = 0f; private var lastNs = 0L
     private var touching = false; private var px = 0f; private var py = 0f
     private var tiltX = 0f; private var tiltY = 0f
+
+    ${kotlinColorContrastHelpers(false)}
 
     ${densityFn}
 
@@ -650,38 +681,43 @@ class ${name}View @JvmOverloads constructor(
 
     private fun rebuild(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        val step = max(2.6f, spacingDp / sqrt(densityScale.coerceIn(0.25f, 2.4f)))
+        val dFactor = densityScale.coerceIn(0.25f, 2.4f)
+        val step = max(2.6f, spacingDp / sqrt(dFactor))
         var cols = max(16, (w / step).toInt()); var rows = max(16, (h / step).toInt())
         if (cols * rows > maxParticles * 1.65f) {
             val sc = sqrt((cols * rows) / (maxParticles * 1.65f))
             cols = max(16, (cols / sc).toInt()); rows = max(16, (rows / sc).toInt())
         }
         val rng = Random(artSeed)
-        val cPow = 1f / max(0.4f, contrast)
+        val rawThresh = max(0.015f, 0.055f - dFactor * 0.02f)
         val bxL = ArrayList<Float>(); val byL = ArrayList<Float>()
         val sxL = ArrayList<Float>(); val syL = ArrayList<Float>()
-        val dnL = ArrayList<Float>(); val tmL = ArrayList<Float>(); val wtL = ArrayList<Float>()
+        val dnL = ArrayList<Float>(); val tmL = ArrayList<Float>(); val jtL = ArrayList<Float>(); val wtL = ArrayList<Float>()
         for (r in 0 until rows) {
             val ny = ((r + 0.5f) / rows) * 2f - 1f
             for (c in 0 until cols) {
                 val nx = ((c + 0.5f) / cols) * 2f - 1f
                 val raw = evaluateDensity(nx, ny, artSeed)
-                if (raw <= 0.04f) continue
-                val d = raw.pow(cPow)
+                if (raw <= rawThresh) continue
+                val d = raw.coerceIn(0.001f, 1f)
                 val ang = rng.nextFloat() * PI.toFloat() * 2f
                 val sp = (0.04f + rng.nextFloat().pow(0.72f) * 0.24f) * (1.18f - d * 0.45f)
                 bxL.add(nx); byL.add(ny); sxL.add(cos(ang) * sp); syL.add(sin(ang) * sp)
                 dnL.add(d); tmL.add((1f - d * 0.9f + (rng.nextFloat() - 0.5f) * 0.35f).coerceIn(0f, 1f))
+                jtL.add(rng.nextFloat())
                 wtL.add(hypot(nx, ny) * 0.36f + rng.nextFloat() * 0.08f)
             }
         }
-        count = min(bxL.size, maxParticles)
-        bx = FloatArray(count) { bxL[it] }; by = FloatArray(count) { byL[it] }
-        sx = FloatArray(count) { sxL[it] }; sy = FloatArray(count) { syL[it] }
+        val total = bxL.size
+        count = min(total, maxParticles)
+        val idxAt: (Int) -> Int = { i -> if (total > maxParticles) (i.toLong() * total / maxParticles).toInt() else i }
+        bx = FloatArray(count) { bxL[idxAt(it)] }; by = FloatArray(count) { byL[idxAt(it)] }
+        sx = FloatArray(count) { sxL[idxAt(it)] }; sy = FloatArray(count) { syL[idxAt(it)] }
         ox = FloatArray(count) { sx[it] * 0.65f }; oy = FloatArray(count) { sy[it] * 0.65f }
         vx = FloatArray(count); vy = FloatArray(count)
-        dn = FloatArray(count) { dnL[it] }; tm = FloatArray(count) { tmL[it] }
-        heat = FloatArray(count); wait = FloatArray(count) { wtL[it] }; shown = FloatArray(count)
+        dn = FloatArray(count) { dnL[idxAt(it)] }; tm = FloatArray(count) { tmL[idxAt(it)] }
+        jt = FloatArray(count) { jtL[idxAt(it)] }
+        heat = FloatArray(count); wait = FloatArray(count) { wtL[idxAt(it)] }; shown = FloatArray(count)
         invalidate()
     }
 
@@ -703,6 +739,9 @@ class ${name}View @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val eff = resolveEffectiveColors(backgroundColorHex, primaryColor, secondaryColor, invert, contrast)
+        canvas.drawColor(eff[0])
+
         val now = System.nanoTime()
         val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.05f)
         lastNs = now
@@ -722,8 +761,10 @@ class ${name}View @JvmOverloads constructor(
         val stiffness = springStiffness * 68f
         val damp = exp(-5.6f * dt); val cool = exp(-2.6f * dt)
         val rect = primaryRect(width.toFloat(), height.toFloat())
-        val baseR = max(0.6f, spacingDp * 0.44f * dotScale / max(0.45f, densityScale).pow(0.28f))
+        val sizeRatio = if (mirrorSide == "off") 1f else min(rect.width() / max(1f, width.toFloat()), rect.height() / max(1f, height.toFloat()))
+        val baseR = max(0.55f, spacingDp * 0.44f * dotScale / max(0.45f, densityScale).pow(0.28f) * (0.35f + 0.65f * sizeRatio))
         val rate = if (animAmp > 0f) 0.35f + animAmp * 1.15f else 0f
+        val baseLayerAlpha = if (dispersal > 0.5f) 0.82f else 0.94f
         var active = animAmp > 0f || touching || waves.isNotEmpty()
 
         for (i in 0 until count) {
@@ -732,13 +773,22 @@ class ${name}View @JvmOverloads constructor(
             heat[i] *= cool
             var ax = (sx[i] * dispersal - ox[i]) * stiffness
             var ay = (sy[i] * dispersal - oy[i]) * stiffness
-            val cxN = bx[i] + ox[i]; val cyN = by[i] + oy[i]
+            val pose = poseOffset(bx[i], by[i], if (animAmp > 0f) elapsed * rate else 0f)
+            val cxN = bx[i] + pose.x + ox[i]; val cyN = by[i] + pose.y + oy[i]
             if (touching) {
                 val dx = cxN - px; val dy = cyN - py; val d = hypot(dx, dy)
                 if (d < touchR && d > 1e-4f) {
-                    val f = 1f - d / touchR; val dir = if (touchMode == "attract") -1f else 1f
-                    ax += (dx / d) * f * f * touchStrength * 4.4f * dir
-                    ay += (dy / d) * f * f * touchStrength * 4.4f * dir
+                    val f = 1f - d / touchR; val ux = dx / d; val uy = dy / d
+                    val force = f * f * touchStrength * 4.4f
+                    when (touchMode) {
+                        "attract" -> { ax -= ux * force * 0.7f; ay -= uy * force * 0.7f }
+                        "scatter" -> {
+                            val swirl = (jt[i] - 0.5f) * 2.6f
+                            ax += (ux * 0.85f - uy * swirl * 0.45f) * force * 1.15f
+                            ay += (uy * 0.85f + ux * swirl * 0.45f) * force * 1.15f
+                        }
+                        else -> { ax += ux * force; ay += uy * force }
+                    }
                     heat[i] = max(heat[i], f * 1.25f)
                 }
             }
@@ -749,8 +799,11 @@ class ${name}View @JvmOverloads constructor(
                 val dx = cxN - w.x; val dy = cyN - w.y; val d = hypot(dx, dy); val delta = d - w.radius; val off = abs(delta)
                 if (off < wBand && d > 1e-4f) {
                     val near = 1f - off / wBand
-                    val mod = when (touchReaction) { "ripple" -> sin((delta / wBand) * PI.toFloat() * 2.5f); "scatter" -> 0.6f + (i % 7) * 0.14f; else -> 1f }
-                    ax += (dx / d) * near * mod * wForce * touchStrength; ay += (dy / d) * near * mod * wForce * touchStrength
+                    val mod = when (touchReaction) { "ripple" -> sin((delta / wBand) * PI.toFloat() * 2.5f); "scatter" -> 0.55f + jt[i] * 0.9f; else -> 1f }
+                    val swirl = if (touchReaction == "scatter") (jt[i] - 0.5f) * 1.8f else 0f
+                    val ux = dx / d; val uy = dy / d
+                    ax += (ux - uy * swirl * 0.35f) * near * mod * wForce * touchStrength
+                    ay += (uy + ux * swirl * 0.35f) * near * mod * wForce * touchStrength
                     heat[i] = max(heat[i], near * if (touchReaction == "pulse") 1.2f else 0.95f)
                 }
             }
@@ -758,14 +811,17 @@ class ${name}View @JvmOverloads constructor(
             ox[i] = (ox[i] + vx[i] * dt).coerceIn(-1.2f, 1.2f); oy[i] = (oy[i] + vy[i] * dt).coerceIn(-1.2f, 1.2f)
             if (abs(vx[i]) > 0.004f || abs(vy[i]) > 0.004f) active = true
 
-            val pose = poseOffset(bx[i], by[i], if (animAmp > 0f) elapsed * rate else 0f)
             val rx = bx[i] + pose.x + ox[i] + tiltX * 0.14f * depth3d * dn[i]
             val ry = by[i] + pose.y + oy[i] + tiltY * 0.14f * depth3d * dn[i]
             val cx = rect.left + (rx + 1f) * 0.5f * rect.width()
             val cy = rect.top + (ry + 1f) * 0.5f * rect.height()
             val r = max(0.5f, baseR * (0.48f + dn[i] * 0.62f) * (0.35f + shown[i] * 0.65f))
-            paint.color = blend(primaryColor, secondaryColor, (tm[i] * 0.72f + heat[i]).coerceIn(0f, 1f))
-            paint.alpha = 230
+            val baseTone = tm[i] * 0.72f
+            val warmth = heat[i].coerceIn(0f, 1f)
+            val shade = applyContrastTone(baseTone + (1f - 2f * baseTone) * warmth, contrast)
+            paint.color = mixArgb(eff[1], eff[2], shade)
+            val dotAlpha = computeExposureAlpha(baseLayerAlpha * (1f - shade * 0.14f), contrast, dotScale)
+            paint.alpha = (dotAlpha * 255f).toInt().coerceIn(0, 255)
             drawShape(canvas, cx, cy, r)
             if (mirrorSide != "off") {
                 var mx = cx; var my = cy; var fade = 1f
@@ -775,19 +831,12 @@ class ${name}View @JvmOverloads constructor(
                     "right" -> { val seam = width * 0.56f; val dist = max(0f, seam - cx); mx = seam + 4f + dist * 0.78f; fade = (1f - dist / max(1f, rect.width())).coerceIn(0f, 1f) }
                     else -> { val seam = width * 0.44f; val dist = max(0f, cx - seam); mx = seam - 4f - dist * 0.78f; fade = (1f - dist / max(1f, rect.width())).coerceIn(0f, 1f) }
                 }
-                val ma = (mirrorOpacity * fade * 215f).toInt()
+                val ma = (min(0.95f, computeExposureAlpha(mirrorOpacity * fade * 0.86f, contrast, dotScale)) * 255f).toInt()
                 if (ma > 10) { paint.alpha = ma; drawShape(canvas, mx, my, r * 0.92f) }
             }
         }
-        val _inv = invert
         if (active) postInvalidateOnAnimation()
     }
-
-    private fun blend(a: Int, b: Int, t: Float): Int = Color.rgb(
-        (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
-        (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
-        (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt()
-    )
 
     private fun drawShape(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         paint.style = if (dotShape == "ring" || dotShape == "cross" || dotShape == "line") Paint.Style.STROKE else Paint.Style.FILL
@@ -825,9 +874,9 @@ export function generateParityHtmlFiles(
   const poseFn = jsPoseFn(config.preset, Boolean(customGrid), false);
 
   const cfgObj = {
-    background: colors.background,
-    dotPrimary: colors.dotPrimary,
-    dotSecondary: colors.dotSecondary,
+    background: config.background,
+    dotPrimary: config.dotPrimary,
+    dotSecondary: config.dotSecondary,
     dotShape: config.dotShape,
     spacing: config.spacing,
     density: config.density,
@@ -869,9 +918,11 @@ export function generateParityHtmlFiles(
     const canvas = document.getElementById('art');
     const ctx = canvas.getContext('2d');
     const mulberry32 = (s) => { let st = s >>> 0; return () => { st = (st + 0x6D2B79F5) | 0; let t = Math.imul(st ^ (st >>> 15), 1 | st); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
-    const hexRgb = (h) => { const n = parseInt(h.replace('#', ''), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
-    const [r1, g1, b1] = hexRgb(CFG.dotPrimary);
-    const [r2, g2, b2] = hexRgb(CFG.dotSecondary);
+    ${jsColorContrastHelpers(false)}
+    const effColors = resolveEffectiveColors(CFG.background, CFG.dotPrimary, CFG.dotSecondary, CFG.invert, CFG.contrast);
+    const [r1, g1, b1] = effColors.p;
+    const [r2, g2, b2] = effColors.s;
+    document.body.style.background = effColors.bg;
 
     ${densityFn}
     ${poseFn}
@@ -893,24 +944,31 @@ export function generateParityHtmlFiles(
       w = Math.max(120, window.innerWidth); h = Math.max(120, window.innerHeight);
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const step = Math.max(2.6, CFG.spacing / Math.sqrt(Math.max(0.25, Math.min(2.4, CFG.density))));
+      const dFactor = Math.max(0.25, Math.min(2.4, CFG.density));
+      const step = Math.max(2.6, CFG.spacing / Math.sqrt(dFactor));
       let cols = Math.max(16, Math.floor(w / step)), rows = Math.max(16, Math.floor(h / step));
       if (cols * rows > CFG.maxParticles * 1.65) {
         const sc = Math.sqrt((cols * rows) / (CFG.maxParticles * 1.65));
         cols = Math.max(16, Math.floor(cols / sc)); rows = Math.max(16, Math.floor(rows / sc));
       }
-      const rng = mulberry32(CFG.seed), cPow = 1 / Math.max(0.4, CFG.contrast);
+      const rng = mulberry32(CFG.seed), rawThresh = Math.max(0.015, 0.055 - dFactor * 0.02);
       pts = [];
       for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
         const nx = ((c + 0.5) / cols) * 2 - 1, ny = ((r + 0.5) / rows) * 2 - 1;
         const raw = evaluateDensity(nx, ny, CFG.seed);
-        if (raw <= 0.04) continue;
-        const d = Math.pow(raw, cPow), ang = rng() * Math.PI * 2;
+        if (raw <= rawThresh) continue;
+        const d = Math.min(1, Math.max(0.001, raw)), ang = rng() * Math.PI * 2;
         const sp = (0.04 + Math.pow(rng(), 0.72) * 0.24) * (1.18 - d * 0.45);
         const sx = Math.cos(ang) * sp, sy = Math.sin(ang) * sp;
-        pts.push({ bx: nx, by: ny, sx, sy, ox: sx * 0.65, oy: sy * 0.65, vx: 0, vy: 0, d, tm: Math.max(0, Math.min(1, 1 - d * 0.9 + (rng() - 0.5) * 0.35)), heat: 0, wait: Math.hypot(nx, ny) * 0.36 + rng() * 0.08, shown: 0 });
+        const radialLift = Math.max(0, 1 - Math.hypot(nx, ny) * 0.72) * 0.26;
+        const baseZ = Math.min(1, Math.max(-0.2, d * 0.86 + radialLift - 0.14));
+        pts.push({ bx: nx, by: ny, bz: baseZ, sx, sy, ox: sx * 0.65, oy: sy * 0.65, vx: 0, vy: 0, d, tm: Math.max(0, Math.min(1, 1 - d * 0.9 + (rng() - 0.5) * 0.35)), j: rng(), heat: 0, wait: Math.hypot(nx, ny) * 0.36 + rng() * 0.08, shown: 0 });
       }
-      if (pts.length > CFG.maxParticles) pts = pts.filter((_, i) => i % Math.ceil(pts.length / CFG.maxParticles) === 0);
+      if (pts.length > CFG.maxParticles) {
+        const out = [];
+        for (let i = 0; i < CFG.maxParticles; i++) out.push(pts[Math.floor((i * pts.length) / CFG.maxParticles)]);
+        pts = out;
+      }
     }
 
     function drawShape(cx, cy, r) {
@@ -937,23 +995,36 @@ export function generateParityHtmlFiles(
       tiltX += ((CFG.tilt3d && ptr.active ? ptr.nx * 0.85 : 0) - tiltX) * tl;
       tiltY += ((CFG.tilt3d && ptr.active ? ptr.ny * 0.75 : 0) - tiltY) * tl;
 
-      ctx.fillStyle = CFG.background; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = effColors.bg; ctx.fillRect(0, 0, w, h);
       const rect = primaryRect(), minDim = Math.max(100, Math.min(w, h)), touchR = (CFG.touchRadius / minDim) * 2;
+      const sizeRatio = CFG.mirrorSide === 'off' ? 1 : Math.min(rect.w / Math.max(1, w), rect.h / Math.max(1, h));
       const stiff = CFG.springStiffness * 68, damp = Math.exp(-5.6 * dt), cool = Math.exp(-2.6 * dt);
-      const baseR = Math.max(0.6, CFG.spacing * 0.44 * CFG.dotScale / Math.pow(Math.max(0.45, CFG.density), 0.28));
+      const baseR = Math.max(0.55, CFG.spacing * 0.44 * CFG.dotScale / Math.pow(Math.max(0.45, CFG.density), 0.28) * (0.35 + 0.65 * sizeRatio));
+      const baseLayerAlpha = CFG.dispersal > 0.5 ? 0.82 : 0.94;
+      const d3 = Math.max(0, Math.min(1, CFG.depth3d || 0));
+      const yaw = tiltX * 0.34 * d3, pitch = -tiltY * 0.28 * d3;
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw), cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+      const fov = 3.15, zScale = 0.52 * d3;
+      const shOffX = (1.2 + d3 * 2.8 + tiltX * 1.4 * d3), shOffY = (1.4 + d3 * 3.4 + tiltY * 1.4 * d3);
+      const shCol = 'rgb(' + r2 + ',' + g2 + ',' + b2 + ')';
 
       for (const p of pts) {
         if (p.wait > 0) { p.wait = Math.max(0, p.wait - dt); continue; }
         if (p.shown < 1) p.shown = Math.min(1, p.shown + (1 - p.shown) * Math.min(1, dt * 5.2));
         p.heat *= cool;
         let ax = (p.sx * CFG.dispersal - p.ox) * stiff, ay = (p.sy * CFG.dispersal - p.oy) * stiff;
-        const cxN = p.bx + p.ox, cyN = p.by + p.oy;
+        const [pxOff, pyOff] = poseOffset(p.bx, p.by, animAmp > 0 ? elapsed * rate : 0);
+        const cxN = p.bx + pxOff + p.ox, cyN = p.by + pyOff + p.oy;
         if (ptr.active) {
           const dx = cxN - ptr.nx, dy = cyN - ptr.ny, d = Math.hypot(dx, dy);
           if (d < touchR && d > 1e-4) {
-            const f = 1 - d / touchR, dir = CFG.touchMode === 'attract' ? -1 : 1;
-            ax += (dx / d) * f * f * CFG.touchStrength * 4.4 * dir;
-            ay += (dy / d) * f * f * CFG.touchStrength * 4.4 * dir;
+            const f = 1 - d / touchR, ux = dx / d, uy = dy / d, force = f * f * CFG.touchStrength * 4.4;
+            if (CFG.touchMode === 'attract') { ax -= ux * force * 0.7; ay -= uy * force * 0.7; }
+            else if (CFG.touchMode === 'scatter') {
+              const swirl = (p.j - 0.5) * 2.6;
+              ax += (ux * 0.85 - uy * swirl * 0.45) * force * 1.15;
+              ay += (uy * 0.85 + ux * swirl * 0.45) * force * 1.15;
+            } else { ax += ux * force; ay += uy * force; }
             if (f * 1.25 > p.heat) p.heat = Math.min(1, f * 1.25);
           }
         }
@@ -963,10 +1034,11 @@ export function generateParityHtmlFiles(
           if (wv.r < 0) continue;
           const dx = cxN - wv.x, dy = cyN - wv.y, d = Math.hypot(dx, dy), delta = d - wv.r, off = Math.abs(delta);
           if (off < wBand && d > 1e-4) {
-            const n = 1 - off / wBand;
-            const mod = CFG.touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : CFG.touchReaction === 'scatter' ? 0.6 + (p.tm * 0.85) : 1;
-            ax += (dx / d) * n * mod * wForce * CFG.touchStrength;
-            ay += (dy / d) * n * mod * wForce * CFG.touchStrength;
+            const n = 1 - off / wBand, ux = dx / d, uy = dy / d;
+            const mod = CFG.touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : CFG.touchReaction === 'scatter' ? 0.55 + p.j * 0.9 : 1;
+            const swirl = CFG.touchReaction === 'scatter' ? (p.j - 0.5) * 1.8 : 0;
+            ax += (ux - uy * swirl * 0.35) * n * mod * wForce * CFG.touchStrength;
+            ay += (uy + ux * swirl * 0.35) * n * mod * wForce * CFG.touchStrength;
             const wh = n * (CFG.touchReaction === 'pulse' ? 1.2 : 0.95);
             if (wh > p.heat) p.heat = wh;
           }
@@ -975,13 +1047,29 @@ export function generateParityHtmlFiles(
         p.ox = Math.max(-1.2, Math.min(1.2, p.ox + p.vx * dt));
         p.oy = Math.max(-1.2, Math.min(1.2, p.oy + p.vy * dt));
 
-        const [pxOff, pyOff] = poseOffset(p.bx, p.by, animAmp > 0 ? elapsed * rate : 0);
-        const cx = rect.x + (p.bx + pxOff + p.ox + tiltX * 0.14 * CFG.depth3d * p.d + 1) * 0.5 * rect.w;
-        const cy = rect.y + (p.by + pyOff + p.oy + tiltY * 0.14 * CFG.depth3d * p.d + 1) * 0.5 * rect.h;
-        const r = Math.max(0.5, baseR * (0.48 + p.d * 0.62) * (0.35 + p.shown * 0.65));
-        const sh = Math.max(0, Math.min(1, p.tm * 0.72 + p.heat));
+        let nx = p.bx + pxOff + p.ox, ny = p.by + pyOff + p.oy, persp = 1, depthSize = 1, depthNorm = 0.5;
+        if (d3 > 0.01) {
+          const pz = p.bz * zScale;
+          const x1 = nx * cosY + pz * sinY, z1 = -nx * sinY + pz * cosY;
+          const y2 = ny * cosP - z1 * sinP, z2 = ny * sinP + z1 * cosP;
+          persp = fov / Math.max(1.2, fov - z2);
+          depthNorm = Math.min(1, Math.max(0, (z2 + 0.55) / 1.1));
+          depthSize = 0.84 + depthNorm * 0.34;
+          nx = x1 * persp; ny = y2 * persp;
+        }
+        const cx = rect.x + (nx + 1) * 0.5 * rect.w;
+        const cy = rect.y + (ny + 1) * 0.5 * rect.h;
+        const r = Math.max(0.5, baseR * (0.48 + p.d * 0.62) * (0.35 + p.shown * 0.65) * persp * depthSize);
+        if (d3 > 0.15 && depthNorm > 0.52 && p.d > 0.4 && p.shown > 0.5) {
+          ctx.fillStyle = shCol; ctx.strokeStyle = shCol;
+          ctx.globalAlpha = Math.min(0.18, d3 * 0.14);
+          drawShape(cx + shOffX, cy + shOffY, r * 0.92);
+        }
+        const baseTone = p.tm * 0.72, warm = Math.min(1, p.heat);
+        const sh = applyContrastTone(baseTone + (1 - 2 * baseTone) * warm, CFG.contrast);
         const col = 'rgb(' + Math.round(r1 + (r2 - r1) * sh) + ',' + Math.round(g1 + (g2 - g1) * sh) + ',' + Math.round(b1 + (b2 - b1) * sh) + ')';
-        ctx.fillStyle = col; ctx.strokeStyle = col; ctx.globalAlpha = 0.9;
+        ctx.fillStyle = col; ctx.strokeStyle = col;
+        ctx.globalAlpha = computeExposureAlpha(baseLayerAlpha * (1 - sh * 0.14), CFG.contrast, CFG.dotScale);
         drawShape(cx, cy, r);
         if (CFG.mirrorSide !== 'off') {
           let mx = cx, my = cy, fade = 1;
@@ -989,7 +1077,7 @@ export function generateParityHtmlFiles(
           else if (CFG.mirrorSide === 'top') { const s = h * 0.38, d = Math.max(0, cy - s); my = s - 4 - d * 0.62; fade = Math.max(0, 1 - d / Math.max(1, rect.h)); }
           else if (CFG.mirrorSide === 'right') { const s = w * 0.56, d = Math.max(0, s - cx); mx = s + 4 + d * 0.78; fade = Math.max(0, 1 - d / Math.max(1, rect.w)); }
           else { const s = w * 0.44, d = Math.max(0, cx - s); mx = s - 4 - d * 0.78; fade = Math.max(0, 1 - d / Math.max(1, rect.w)); }
-          const ma = CFG.mirrorOpacity * fade * 0.85;
+          const ma = Math.min(0.95, computeExposureAlpha(CFG.mirrorOpacity * fade * 0.86, CFG.contrast, CFG.dotScale));
           if (ma > 0.04) { ctx.globalAlpha = ma; drawShape(mx, my, r * 0.92); }
         }
       }
@@ -1018,7 +1106,6 @@ export function generateParityReactFiles(
 ): ExportFile[] {
   const customGrid = customField ? encodeCustomFieldGrid(customField, 48) : null;
   const name = customGrid ? customGrid.classStem : toExportPascal(config.preset);
-  const colors = resolveEffectiveColors(config);
   const maxParticles = getExportMaxParticles(config);
   const densityFn = customGrid ? jsCustomDensityFn(customGrid, true) : jsPresetDensity(config.preset, true);
   const poseFn = jsPoseFn(config.preset, Boolean(customGrid), true);
@@ -1052,13 +1139,14 @@ export interface ${name}Props {
   className?: string;
 }
 
+${jsColorContrastHelpers(true)}
 ${densityFn}
 ${poseFn}
 
 export function ${name}({
-  background = '${colors.background}',
-  dotPrimary = '${colors.dotPrimary}',
-  dotSecondary = '${colors.dotSecondary}',
+  background = '${config.background}',
+  dotPrimary = '${config.dotPrimary}',
+  dotSecondary = '${config.dotSecondary}',
   dotShape = '${config.dotShape}',
   spacing = ${config.spacing},
   density = ${config.density.toFixed(2)},
@@ -1088,20 +1176,16 @@ export function ${name}({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    void invert;
 
-    const hexRgb = (h: string): [number, number, number] => {
-      const n = parseInt(h.replace('#', ''), 16);
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    };
-    const [r1, g1, b1] = hexRgb(dotPrimary);
-    const [r2, g2, b2] = hexRgb(dotSecondary);
+    const effColors = resolveEffectiveColors(background, dotPrimary, dotSecondary, invert, contrast);
+    const [r1, g1, b1] = effColors.p;
+    const [r2, g2, b2] = effColors.s;
     const mulberry32 = (s: number) => {
       let st = s >>> 0;
       return () => { st = (st + 0x6D2B79F5) | 0; let t = Math.imul(st ^ (st >>> 15), 1 | st); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     };
 
-    type Pt = { bx: number; by: number; sx: number; sy: number; ox: number; oy: number; vx: number; vy: number; d: number; tm: number; heat: number; wait: number; shown: number };
+    type Pt = { bx: number; by: number; sx: number; sy: number; ox: number; oy: number; vx: number; vy: number; d: number; tm: number; j: number; heat: number; wait: number; shown: number };
     let w = 1, h = 1, pts: Pt[] = [], raf = 0, elapsed = 0, last = performance.now(), tiltX = 0, tiltY = 0;
     const ptr = { active: false, nx: 0, ny: 0 };
     const waves: Array<{ x: number; y: number; r: number }> = [];
@@ -1122,24 +1206,29 @@ export function ${name}({
       w = Math.max(120, rect.width); h = Math.max(120, rect.height);
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const step = Math.max(2.6, spacing / Math.sqrt(Math.max(0.25, Math.min(2.4, density))));
+      const dFactor = Math.max(0.25, Math.min(2.4, density));
+      const step = Math.max(2.6, spacing / Math.sqrt(dFactor));
       let cols = Math.max(16, Math.floor(w / step)), rows = Math.max(16, Math.floor(h / step));
       if (cols * rows > maxParticles * 1.65) {
         const sc = Math.sqrt((cols * rows) / (maxParticles * 1.65));
         cols = Math.max(16, Math.floor(cols / sc)); rows = Math.max(16, Math.floor(rows / sc));
       }
-      const rng = mulberry32(seed), cPow = 1 / Math.max(0.4, contrast);
+      const rng = mulberry32(seed), rawThresh = Math.max(0.015, 0.055 - dFactor * 0.02);
       pts = [];
       for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
         const nx = ((c + 0.5) / cols) * 2 - 1, ny = ((r + 0.5) / rows) * 2 - 1;
         const raw = evaluateDensity(nx, ny, seed);
-        if (raw <= 0.04) continue;
-        const d = Math.pow(raw, cPow), ang = rng() * Math.PI * 2;
+        if (raw <= rawThresh) continue;
+        const d = Math.min(1, Math.max(0.001, raw)), ang = rng() * Math.PI * 2;
         const sp = (0.04 + Math.pow(rng(), 0.72) * 0.24) * (1.18 - d * 0.45);
         const sx = Math.cos(ang) * sp, sy = Math.sin(ang) * sp;
-        pts.push({ bx: nx, by: ny, sx, sy, ox: sx * 0.65, oy: sy * 0.65, vx: 0, vy: 0, d, tm: Math.max(0, Math.min(1, 1 - d * 0.9 + (rng() - 0.5) * 0.35)), heat: 0, wait: Math.hypot(nx, ny) * 0.36 + rng() * 0.08, shown: 0 });
+        pts.push({ bx: nx, by: ny, sx, sy, ox: sx * 0.65, oy: sy * 0.65, vx: 0, vy: 0, d, tm: Math.max(0, Math.min(1, 1 - d * 0.9 + (rng() - 0.5) * 0.35)), j: rng(), heat: 0, wait: Math.hypot(nx, ny) * 0.36 + rng() * 0.08, shown: 0 });
       }
-      if (pts.length > maxParticles) pts = pts.filter((_, i) => i % Math.ceil(pts.length / maxParticles) === 0);
+      if (pts.length > maxParticles) {
+        const out: Pt[] = [];
+        for (let i = 0; i < maxParticles; i++) out.push(pts[Math.floor((i * pts.length) / maxParticles)]);
+        pts = out;
+      }
     };
 
     const drawShape = (cx: number, cy: number, r: number) => {
@@ -1166,23 +1255,30 @@ export function ${name}({
       tiltX += ((tilt3d && ptr.active ? ptr.nx * 0.85 : 0) - tiltX) * tl;
       tiltY += ((tilt3d && ptr.active ? ptr.ny * 0.75 : 0) - tiltY) * tl;
 
-      ctx.fillStyle = background; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = effColors.bg; ctx.fillRect(0, 0, w, h);
       const rect = primaryRect(), touchR = (touchRadius / Math.max(100, Math.min(w, h))) * 2;
+      const sizeRatio = mirrorSide === 'off' ? 1 : Math.min(rect.w / Math.max(1, w), rect.h / Math.max(1, h));
       const stiff = springStiffness * 68, damp = Math.exp(-5.6 * dt), cool = Math.exp(-2.6 * dt);
-      const baseR = Math.max(0.6, spacing * 0.44 * dotScale / Math.pow(Math.max(0.45, density), 0.28));
+      const baseR = Math.max(0.55, spacing * 0.44 * dotScale / Math.pow(Math.max(0.45, density), 0.28) * (0.35 + 0.65 * sizeRatio));
+      const baseLayerAlpha = dispersal > 0.5 ? 0.82 : 0.94;
 
       for (const p of pts) {
         if (p.wait > 0) { p.wait = Math.max(0, p.wait - dt); continue; }
         if (p.shown < 1) p.shown = Math.min(1, p.shown + (1 - p.shown) * Math.min(1, dt * 5.2));
         p.heat *= cool;
         let ax = (p.sx * dispersal - p.ox) * stiff, ay = (p.sy * dispersal - p.oy) * stiff;
-        const cxN = p.bx + p.ox, cyN = p.by + p.oy;
+        const [pxOff, pyOff] = poseOffset(p.bx, p.by, animAmp > 0 ? elapsed * rate : 0);
+        const cxN = p.bx + pxOff + p.ox, cyN = p.by + pyOff + p.oy;
         if (ptr.active) {
           const dx = cxN - ptr.nx, dy = cyN - ptr.ny, d = Math.hypot(dx, dy);
           if (d < touchR && d > 1e-4) {
-            const f = 1 - d / touchR, dir = touchMode === 'attract' ? -1 : 1;
-            ax += (dx / d) * f * f * touchStrength * 4.4 * dir;
-            ay += (dy / d) * f * f * touchStrength * 4.4 * dir;
+            const f = 1 - d / touchR, ux = dx / d, uy = dy / d, force = f * f * touchStrength * 4.4;
+            if (touchMode === 'attract') { ax -= ux * force * 0.7; ay -= uy * force * 0.7; }
+            else if (touchMode === 'scatter') {
+              const swirl = (p.j - 0.5) * 2.6;
+              ax += (ux * 0.85 - uy * swirl * 0.45) * force * 1.15;
+              ay += (uy * 0.85 + ux * swirl * 0.45) * force * 1.15;
+            } else { ax += ux * force; ay += uy * force; }
             if (f * 1.25 > p.heat) p.heat = Math.min(1, f * 1.25);
           }
         }
@@ -1192,10 +1288,11 @@ export function ${name}({
           if (wv.r < 0) continue;
           const dx = cxN - wv.x, dy = cyN - wv.y, d = Math.hypot(dx, dy), delta = d - wv.r, off = Math.abs(delta);
           if (off < wBand && d > 1e-4) {
-            const n = 1 - off / wBand;
-            const mod = touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : touchReaction === 'scatter' ? 0.6 + (p.tm * 0.85) : 1;
-            ax += (dx / d) * n * mod * wForce * touchStrength;
-            ay += (dy / d) * n * mod * wForce * touchStrength;
+            const n = 1 - off / wBand, ux = dx / d, uy = dy / d;
+            const mod = touchReaction === 'ripple' ? Math.sin((delta / wBand) * Math.PI * 2.5) : touchReaction === 'scatter' ? 0.55 + p.j * 0.9 : 1;
+            const swirl = touchReaction === 'scatter' ? (p.j - 0.5) * 1.8 : 0;
+            ax += (ux - uy * swirl * 0.35) * n * mod * wForce * touchStrength;
+            ay += (uy + ux * swirl * 0.35) * n * mod * wForce * touchStrength;
             const wh = n * (touchReaction === 'pulse' ? 1.2 : 0.95);
             if (wh > p.heat) p.heat = wh;
           }
@@ -1203,13 +1300,14 @@ export function ${name}({
         p.vx = (p.vx + ax * dt) * damp; p.vy = (p.vy + ay * dt) * damp;
         p.ox = Math.max(-1.2, Math.min(1.2, p.ox + p.vx * dt));
         p.oy = Math.max(-1.2, Math.min(1.2, p.oy + p.vy * dt));
-        const [pxOff, pyOff] = poseOffset(p.bx, p.by, animAmp > 0 ? elapsed * rate : 0);
         const cx = rect.x + (p.bx + pxOff + p.ox + tiltX * 0.14 * depth3d * p.d + 1) * 0.5 * rect.w;
         const cy = rect.y + (p.by + pyOff + p.oy + tiltY * 0.14 * depth3d * p.d + 1) * 0.5 * rect.h;
         const r = Math.max(0.5, baseR * (0.48 + p.d * 0.62) * (0.35 + p.shown * 0.65));
-        const sh = Math.max(0, Math.min(1, p.tm * 0.72 + p.heat));
+        const baseTone = p.tm * 0.72, warm = Math.min(1, p.heat);
+        const sh = applyContrastTone(baseTone + (1 - 2 * baseTone) * warm, contrast);
         const col = \`rgb(\${Math.round(r1 + (r2 - r1) * sh)},\${Math.round(g1 + (g2 - g1) * sh)},\${Math.round(b1 + (b2 - b1) * sh)})\`;
-        ctx.fillStyle = col; ctx.strokeStyle = col; ctx.globalAlpha = 0.9;
+        ctx.fillStyle = col; ctx.strokeStyle = col;
+        ctx.globalAlpha = computeExposureAlpha(baseLayerAlpha * (1 - sh * 0.14), contrast, dotScale);
         drawShape(cx, cy, r);
         if (mirrorSide !== 'off') {
           let mx = cx, my = cy, fade = 1;
@@ -1217,7 +1315,7 @@ export function ${name}({
           else if (mirrorSide === 'top') { const s = h * 0.38, d = Math.max(0, cy - s); my = s - 4 - d * 0.62; fade = Math.max(0, 1 - d / Math.max(1, rect.h)); }
           else if (mirrorSide === 'right') { const s = w * 0.56, d = Math.max(0, s - cx); mx = s + 4 + d * 0.78; fade = Math.max(0, 1 - d / Math.max(1, rect.w)); }
           else { const s = w * 0.44, d = Math.max(0, cx - s); mx = s - 4 - d * 0.78; fade = Math.max(0, 1 - d / Math.max(1, rect.w)); }
-          const ma = mirrorOpacity * fade * 0.85;
+          const ma = Math.min(0.95, computeExposureAlpha(mirrorOpacity * fade * 0.86, contrast, dotScale));
           if (ma > 0.04) { ctx.globalAlpha = ma; drawShape(mx, my, r * 0.92); }
         }
       }
@@ -1250,7 +1348,7 @@ export function ${name}({
     };
   }, [background, dotPrimary, dotSecondary, dotShape, spacing, density, contrast, invert, mirrorSide, mirrorOpacity, depth3d, tilt3d, dotScale, dispersal, touchRadius, touchStrength, touchMode, touchReaction, springStiffness, waveSpeed, maxParticles, seed, playing]);
 
-  return <canvas ref={canvasRef} className={className} style={{ background }} />;
+  return <canvas ref={canvasRef} className={className} style={{ background: resolveEffectiveColors(background, dotPrimary, dotSecondary, invert, contrast).bg }} />;
 }
 `;
 
@@ -1263,7 +1361,6 @@ export function generateParityDartFiles(
 ): ExportFile[] {
   const customGrid = customField ? encodeCustomFieldGrid(customField, 48) : null;
   const name = `${customGrid ? customGrid.classStem : toExportPascal(config.preset)}Canvas`;
-  const colors = resolveEffectiveColors(config);
   const maxParticles = getExportMaxParticles(config);
   const hex = (h: string) => `Color(0xFF${h.replace('#', '').toUpperCase().padStart(6, '0').slice(0, 6)})`;
   const densityFn = customGrid
@@ -1334,9 +1431,9 @@ class ${name} extends StatefulWidget {
     this.waveSpeed = ${config.waveSpeed.toFixed(2)},
     this.maxParticles = ${maxParticles},
     this.seed = ${config.seed},
-    this.backgroundColor = const ${hex(colors.background)},
-    this.dotPrimary = const ${hex(colors.dotPrimary)},
-    this.dotSecondary = const ${hex(colors.dotSecondary)},
+    this.backgroundColor = const ${hex(config.background)},
+    this.dotPrimary = const ${hex(config.dotPrimary)},
+    this.dotSecondary = const ${hex(config.dotSecondary)},
   });
 
   final double dispersal;
@@ -1367,10 +1464,10 @@ class ${name} extends StatefulWidget {
 }
 
 class _Pt {
-  _Pt(this.bx, this.by, this.sx, this.sy, this.d, this.tm, this.wait)
+  _Pt(this.bx, this.by, this.sx, this.sy, this.d, this.tm, this.j, this.wait)
       : ox = sx * 0.65,
         oy = sy * 0.65;
-  final double bx, by, sx, sy, d, tm;
+  final double bx, by, sx, sy, d, tm, j;
   double ox, oy, vx = 0, vy = 0, heat = 0, wait, shown = 0;
 }
 
@@ -1391,6 +1488,8 @@ class _SeededRng {
     return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296.0;
   }
 }
+
+${dartColorContrastHelpers()}
 
 ${densityFn}
 
@@ -1426,7 +1525,8 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
   void _ensure(Size size) {
     if (size == _lastSize && _pts.isNotEmpty) return;
     _lastSize = size; _pts.clear();
-    final step = math.max(2.6, widget.spacing / math.sqrt(widget.density.clamp(0.25, 2.4)));
+    final dFactor = widget.density.clamp(0.25, 2.4);
+    final step = math.max(2.6, widget.spacing / math.sqrt(dFactor));
     var cols = (size.width / step).floor().clamp(16, 220);
     var rows = (size.height / step).floor().clamp(16, 220);
     if (cols * rows > widget.maxParticles * 1.65) {
@@ -1434,19 +1534,28 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
       cols = math.max(16, (cols / sc).floor()); rows = math.max(16, (rows / sc).floor());
     }
     final rng = _SeededRng(widget.seed);
-    final cPow = 1.0 / math.max(0.4, widget.contrast);
+    final rawThresh = math.max(0.015, 0.055 - dFactor * 0.02);
+    final all = <_Pt>[];
     for (var r = 0; r < rows; r++) {
       final ny = ((r + 0.5) / rows) * 2.0 - 1.0;
       for (var c = 0; c < cols; c++) {
         final nx = ((c + 0.5) / cols) * 2.0 - 1.0;
         final raw = _evaluateDensity(nx, ny, widget.seed);
-        if (raw <= 0.04) continue;
-        final d = math.pow(raw, cPow).toDouble();
+        if (raw <= rawThresh) continue;
+        final d = raw.clamp(0.001, 1.0);
         final ang = rng.next() * math.pi * 2.0;
         final sp = (0.04 + math.pow(rng.next(), 0.72).toDouble() * 0.24) * (1.18 - d * 0.45);
-        _pts.add(_Pt(nx, ny, math.cos(ang) * sp, math.sin(ang) * sp, d, (1.0 - d * 0.9 + (rng.next() - 0.5) * 0.35).clamp(0.0, 1.0), math.sqrt(nx * nx + ny * ny) * 0.36 + rng.next() * 0.08));
-        if (_pts.length >= widget.maxParticles) return;
+        final j = rng.next();
+        all.add(_Pt(nx, ny, math.cos(ang) * sp, math.sin(ang) * sp, d, (1.0 - d * 0.9 + (rng.next() - 0.5) * 0.35).clamp(0.0, 1.0), j, math.sqrt(nx * nx + ny * ny) * 0.36 + rng.next() * 0.08));
       }
+    }
+    if (all.length > widget.maxParticles) {
+      final total = all.length;
+      for (var i = 0; i < widget.maxParticles; i++) {
+        _pts.add(all[(i * total) ~/ widget.maxParticles]);
+      }
+    } else {
+      _pts.addAll(all);
     }
   }
 
@@ -1469,13 +1578,18 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
       if (p.shown < 1) p.shown = math.min(1.0, p.shown + (1.0 - p.shown) * math.min(1.0, dt * 5.2));
       p.heat *= cool;
       var ax = (p.sx * widget.dispersal - p.ox) * stiff, ay = (p.sy * widget.dispersal - p.oy) * stiff;
-      final cx = p.bx + p.ox, cy = p.by + p.oy;
+      final pose = _poseOffset(p.bx, p.by, animAmp > 0 ? _elapsed * (0.35 + animAmp * 1.15) : 0.0);
+      final cx = p.bx + pose.dx + p.ox, cy = p.by + pose.dy + p.oy;
       if (_active) {
         final dx = cx - _px, dy = cy - _py, d = math.sqrt(dx * dx + dy * dy);
         if (d < touchR && d > 1e-4) {
-          final f = 1.0 - d / touchR, dir = widget.touchMode == 'attract' ? -1.0 : 1.0;
-          ax += (dx / d) * f * f * widget.touchStrength * 4.4 * dir;
-          ay += (dy / d) * f * f * widget.touchStrength * 4.4 * dir;
+          final f = 1.0 - d / touchR, ux = dx / d, uy = dy / d, force = f * f * widget.touchStrength * 4.4;
+          if (widget.touchMode == 'attract') { ax -= ux * force * 0.7; ay -= uy * force * 0.7; }
+          else if (widget.touchMode == 'scatter') {
+            final swirl = (p.j - 0.5) * 2.6;
+            ax += (ux * 0.85 - uy * swirl * 0.45) * force * 1.15;
+            ay += (uy * 0.85 + ux * swirl * 0.45) * force * 1.15;
+          } else { ax += ux * force; ay += uy * force; }
           if (f * 1.25 > p.heat) p.heat = (f * 1.25).clamp(0.0, 1.0);
         }
       }
@@ -1485,10 +1599,11 @@ class _${name}State extends State<${name}> with SingleTickerProviderStateMixin {
         if (w.r < 0) continue;
         final dx = cx - w.x, dy = cy - w.y, d = math.sqrt(dx * dx + dy * dy), delta = d - w.r, off = delta.abs();
         if (off < wBand && d > 1e-4) {
-          final n = 1.0 - off / wBand;
-          final mod = widget.touchReaction == 'ripple' ? math.sin((delta / wBand) * math.pi * 2.5) : widget.touchReaction == 'scatter' ? 0.6 + (p.tm * 0.85) : 1.0;
-          ax += (dx / d) * n * mod * wForce * widget.touchStrength;
-          ay += (dy / d) * n * mod * wForce * widget.touchStrength;
+          final n = 1.0 - off / wBand, ux = dx / d, uy = dy / d;
+          final mod = widget.touchReaction == 'ripple' ? math.sin((delta / wBand) * math.pi * 2.5) : widget.touchReaction == 'scatter' ? 0.55 + p.j * 0.9 : 1.0;
+          final swirl = widget.touchReaction == 'scatter' ? (p.j - 0.5) * 1.8 : 0.0;
+          ax += (ux - uy * swirl * 0.35) * n * mod * wForce * widget.touchStrength;
+          ay += (uy + ux * swirl * 0.35) * n * mod * wForce * widget.touchStrength;
           final wh = n * (widget.touchReaction == 'pulse' ? 1.2 : 0.95);
           if (wh > p.heat) p.heat = wh;
         }
@@ -1543,8 +1658,12 @@ class _${name}Painter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = w.backgroundColor);
-    final baseR = math.max(0.6, w.spacing * 0.44 * w.dotScale / math.pow(math.max(0.45, w.density), 0.28));
+    final eff = _resolveEffectiveColors(w.backgroundColor, w.dotPrimary, w.dotSecondary, w.invert, w.contrast);
+    final effBg = eff[0], effPrimary = eff[1], effSecondary = eff[2];
+    canvas.drawRect(Offset.zero & size, Paint()..color = effBg);
+    final sizeRatio = w.mirrorSide == 'off' ? 1.0 : math.min(rect.width / math.max(1.0, size.width), rect.height / math.max(1.0, size.height));
+    final baseR = math.max(0.55, w.spacing * 0.44 * w.dotScale / math.pow(math.max(0.45, w.density), 0.28) * (0.35 + 0.65 * sizeRatio));
+    final baseLayerAlpha = w.dispersal > 0.5 ? 0.82 : 0.94;
     final animAmp = (w.waveSpeed * 0.5).clamp(0.0, 1.0);
     final rate = animAmp > 0 ? 0.35 + animAmp * 1.15 : 0.0;
     final paint = Paint()..isAntiAlias = true;
@@ -1554,7 +1673,10 @@ class _${name}Painter extends CustomPainter {
       final cx = rect.left + (p.bx + pose.dx + p.ox + tiltX * 0.14 * w.depth3d * p.d + 1.0) * 0.5 * rect.width;
       final cy = rect.top + (p.by + pose.dy + p.oy + tiltY * 0.14 * w.depth3d * p.d + 1.0) * 0.5 * rect.height;
       final r = math.max(0.5, baseR * (0.48 + p.d * 0.62) * (0.35 + p.shown * 0.65));
-      paint.color = Color.lerp(w.dotPrimary, w.dotSecondary, (p.tm * 0.72 + p.heat).clamp(0.0, 1.0))!.withValues(alpha: 0.9);
+      final baseTone = p.tm * 0.72, warm = math.min(1.0, p.heat);
+      final sh = _applyContrastTone(baseTone + (1.0 - 2.0 * baseTone) * warm, w.contrast);
+      final mainA = _computeExposureAlpha(baseLayerAlpha * (1.0 - sh * 0.14), w.contrast, w.dotScale);
+      paint.color = Color.lerp(effPrimary, effSecondary, sh)!.withValues(alpha: mainA);
       _draw(canvas, Offset(cx, cy), r, paint);
       if (w.mirrorSide != 'off') {
         var mx = cx, my = cy, fade = 1.0;
@@ -1562,7 +1684,7 @@ class _${name}Painter extends CustomPainter {
         else if (w.mirrorSide == 'top') { final s = size.height * 0.38, d = math.max(0.0, cy - s); my = s - 4.0 - d * 0.62; fade = (1.0 - d / math.max(1.0, rect.height)).clamp(0.0, 1.0); }
         else if (w.mirrorSide == 'right') { final s = size.width * 0.56, d = math.max(0.0, s - cx); mx = s + 4.0 + d * 0.78; fade = (1.0 - d / math.max(1.0, rect.width)).clamp(0.0, 1.0); }
         else { final s = size.width * 0.44, d = math.max(0.0, cx - s); mx = s - 4.0 - d * 0.78; fade = (1.0 - d / math.max(1.0, rect.width)).clamp(0.0, 1.0); }
-        final ma = w.mirrorOpacity * fade * 0.85;
+        final ma = math.min(0.95, _computeExposureAlpha(w.mirrorOpacity * fade * 0.86, w.contrast, w.dotScale));
         if (ma > 0.04) { paint.color = paint.color.withValues(alpha: ma); _draw(canvas, Offset(mx, my), r * 0.92, paint); }
       }
     }
