@@ -1,0 +1,6 @@
+{
+  "name": "Lattice Studio",
+  "description": "A deterministic developer art studio for generating interactive halftone, particle, and procedural canvas art with instant Kotlin Compose, Android XML, HTML/CSS, React, and SVG exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

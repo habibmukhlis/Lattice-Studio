@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-studio-bg: #F6F7F4;
+  --color-studio-surface: #FFFFFF;
+  --color-studio-subtle: #EFF2EC;
+  --color-studio-border: #DFE4DC;
+  --color-studio-ink: #19201B;
+  --color-studio-muted: #5A645D;
+  --color-studio-accent: #2E5D36;
+  --color-studio-accent-hover: #244A2B;
+  --color-studio-accent-soft: #E5EFE7;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--color-studio-bg);
+  color: var(--color-studio-ink);
+  font-family: var(--font-sans);
+}
+
+/* Custom hairline range sliders for crisp studio ergonomics */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: #DCE2D9;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #2E5D36;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(25, 32, 27, 0.22);
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(46, 93, 54, 0.25);
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #2E5D36;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(25, 32, 27, 0.22);
+  cursor: pointer;
+}
+
+/* Subtle scrollbar for code panes */
+.studio-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.studio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb {
+  background: #CFD6CC;
+  border-radius: 9999px;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb:hover {
+  background: #B4BEB0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
