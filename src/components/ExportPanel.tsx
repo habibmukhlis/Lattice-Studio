@@ -239,12 +239,14 @@ export function ExportPanel({
         ? 'Jetpack Compose Canvas Preview'
         : format === 'xml'
         ? 'Android XML + Custom View Preview'
+        : format === 'dart'
+        ? 'Flutter CustomPainter Preview'
         : 'React TSX Component Preview';
 
     return (
       <div className="h-full w-full flex flex-col bg-[#F3F5F1]">
-        <div className="px-3 py-1.5 border-b border-[#E2E6E0] flex items-center justify-between text-[11px] text-[#5A645D]">
-          <span>{platformLabel}</span>
+        <div className="px-3 py-1.5 border-b border-[#E2E6E0] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-[#5A645D]">
+          <span className="truncate">{platformLabel}</span>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -259,6 +261,8 @@ export function ExportPanel({
                 ? `${config.dotShape} · ${Math.round(config.density * 100)}%`
                 : format === 'xml'
                 ? `app:dotShape="${config.dotShape}"`
+                : format === 'dart'
+                ? `CustomPaint · ${config.dotShape}`
                 : `<Canvas depth3d={${config.depth3d.toFixed(2)}} />`}
             </span>
           </div>
@@ -339,7 +343,7 @@ export function ExportPanel({
         <div
           role="tablist"
           aria-label="Output format"
-          className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[#EFF2EC]"
+          className="grid grid-cols-4 sm:grid-cols-7 gap-1 p-1 rounded-lg bg-[#EFF2EC]"
         >
           {FORMAT_META.map((item) => {
             const active = format === item.id;

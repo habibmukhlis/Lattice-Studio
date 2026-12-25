@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Lattice Studio logo">
+  <title>Lattice Studio</title>
+  <rect width="128" height="128" rx="28" fill="#2E5D36" />
+  <rect x="29.55" y="29.76" width="7.37" height="7.37" rx="1.20" fill="#B7D4BC" />
+  <rect x="44.16" y="29.17" width="8.55" height="8.55" rx="1.37" fill="#B7D4BC" />
+  <rect x="27.25" y="42.66" width="11.98" height="11.98" rx="1.92" fill="#F7FAF2" />
+  <rect x="57.48" y="42.49" width="12.31" height="12.31" rx="1.97" fill="#F7FAF2" />
+  <rect x="72.68" y="42.49" width="12.31" height="12.31" rx="1.97" fill="#F7FAF2" />
+  <rect x="41.59" y="57.00" width="13.68" height="13.68" rx="2.19" fill="#F7FAF2" />
+  <rect x="56.98" y="57.19" width="13.32" height="13.32" rx="2.13" fill="#F7FAF2" />
+  <rect x="71.99" y="57.00" width="13.68" height="13.68" rx="2.19" fill="#F7FAF2" />
+  <rect x="44.57" y="75.18" width="7.72" height="7.72" rx="1.24" fill="#B7D4BC" />
+  <rect x="59.20" y="74.61" width="8.87" height="8.87" rx="1.42" fill="#B7D4BC" />
+  <rect x="87.31" y="72.32" width="13.44" height="13.44" rx="2.15" fill="#F7FAF2" />
+  <rect x="74.25" y="89.66" width="9.17" height="9.17" rx="1.47" fill="#B7D4BC" />
+  <rect x="90.46" y="90.67" width="7.15" height="7.15" rx="1.20" fill="#B7D4BC" />
+</svg>

@@ -1,6 +1,10 @@
+<p align="left">
+  <img src="public/logo.svg" alt="Lattice Studio logo" width="64" height="64" />
+</p>
+
 # Lattice Studio
 
-A deterministic, browser-based developer art studio for generating interactive halftone, particle, and Unicode Braille dot artwork—with real-time code export across **Kotlin Jetpack Compose**, **Android XML**, **HTML/CSS**, **React**, **SVG**, and pure **TXT**.
+A deterministic, browser-based developer art studio for generating interactive halftone, particle, and Unicode Braille dot artwork—with real-time code export across **Kotlin Jetpack Compose**, **Android XML**, **HTML/CSS**, **React**, **Dart/Flutter**, **SVG**, and pure **TXT**.
 
 Everything runs 100% locally in the browser using deterministic math and seeded PRNG physics (zero AI, zero backend uploads).
 
@@ -53,13 +57,14 @@ Everything runs 100% locally in the browser using deterministic math and seeded 
   - Deterministic **Seed** shuffle & reset
 
 ### Real-Time Code Exports
-Every tweak updates generated code live in six formats:
+Every tweak updates generated code live in seven formats:
 | Format | Output |
 | --- | --- |
 | **Compose** | Kotlin Jetpack Compose `Canvas` composable with touch physics & animations |
 | **XML** | Android custom `View` / drawable XML integration |
 | **HTML** | Standalone HTML5 + CSS + Canvas interactive file |
 | **React** | Self-contained React TypeScript (`.tsx`) component |
+| **Dart** | Self-contained Flutter `CustomPainter` widget (`.dart`) |
 | **SVG** | Crisp vector SVG preserving dot shape, inverted palette, and reflection layer |
 | **TXT** | Pure design-only Unicode Braille artwork (no headers or code wrappers) |
 
@@ -119,7 +124,8 @@ src/
 │   └── types.ts                # Core config, palette, shape, mirror & quality cap types
 └── exporters/
     ├── brailleExporters.ts     # Kotlin-first & multi-platform Braille exporters
-    ├── codeGenerators.ts       # Compose, XML, HTML, React, SVG & TXT code generators
+    ├── codeGenerators.ts       # Compose, XML, HTML, React, Dart, SVG & TXT generators
+    ├── dartExporters.ts        # Flutter CustomPainter exporters (procedural & Braille)
     └── highlight.tsx           # Lightweight syntax highlighter with aligned line-number table
 ```
 

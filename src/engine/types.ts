@@ -36,7 +36,7 @@ export const PARTICLE_SHAPES: ParticleShapeMeta[] = [
 
 export type RenderStyle = 'matrix' | 'dispersed' | 'interactive';
 
-export type ExportFormat = 'compose' | 'xml' | 'html' | 'react' | 'svg' | 'txt';
+export type ExportFormat = 'compose' | 'xml' | 'html' | 'react' | 'dart' | 'svg' | 'txt';
 
 export type StageFrame = 'phone' | 'square' | 'wide';
 
@@ -211,7 +211,7 @@ export interface CustomFieldData {
 
 export interface ExportFile {
   filename: string;
-  language: 'kotlin' | 'xml' | 'html' | 'tsx' | 'svg' | 'txt';
+  language: 'kotlin' | 'xml' | 'html' | 'tsx' | 'dart' | 'svg' | 'txt';
   label: string;
   code: string;
 }

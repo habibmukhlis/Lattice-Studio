@@ -8,6 +8,7 @@ import {
   generateBrailleSvgFiles,
   generateBrailleXmlFiles,
 } from './brailleExporters';
+import { generateBrailleDartFiles, generateDartFiles } from './dartExporters';
 
 function hexToKotlinColor(hex: string): string {
   const clean = hex.replace('#', '').toUpperCase().padEnd(6, '0').slice(0, 6);
@@ -1385,6 +1386,10 @@ export function generateExportFiles(
       return activeBraille
         ? generateBrailleReactFiles(config, activeBraille)
         : generateReactFiles(config);
+    case 'dart':
+      return activeBraille
+        ? generateBrailleDartFiles(config, activeBraille)
+        : generateDartFiles(config);
     case 'svg':
       return activeBraille
         ? generateBrailleSvgFiles(config, activeBraille)
@@ -1399,6 +1404,7 @@ export const FORMAT_META: { id: ExportFormat; label: string; runtime: string }[]
   { id: 'xml', label: 'XML', runtime: 'Android XML · Custom View' },
   { id: 'html', label: 'HTML', runtime: 'Standalone HTML5 · Vanilla JS' },
   { id: 'react', label: 'React', runtime: 'TypeScript · React TSX' },
+  { id: 'dart', label: 'Dart', runtime: 'Dart · Flutter CustomPainter' },
   { id: 'svg', label: 'SVG', runtime: 'Pure Vector Snapshot' },
   { id: 'txt', label: 'TXT', runtime: 'Design-only Braille Text (.txt)' },
 ];

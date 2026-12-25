@@ -5,6 +5,8 @@ const KEYWORDS = new Set([
   'for', 'in', 'while', 'when', 'override', 'object', 'true', 'false', 'null', 'until',
   'repeat', 'this', 'super', 'const', 'let', 'function', 'export', 'interface', 'type',
   'new', 'continue', 'break', 'of', 'typeof', 'void', 'from', 'as', 'default', 'readonly',
+  'final', 'extends', 'with', 'late', 'static', 'required', 'double', 'int', 'bool',
+  'switch', 'case', 'covariant', 'is', 'async', 'await',
 ]);
 
 /**

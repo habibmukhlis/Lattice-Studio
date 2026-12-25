@@ -121,7 +121,7 @@ test('dispersal morph drives particles away from matrix rest positions', () => {
 });
 
 test('all 5 export formats generate parameter-synced source code', () => {
-  const formats: ExportFormat[] = ['compose', 'xml', 'html', 'react', 'svg'];
+  const formats: ExportFormat[] = ['compose', 'xml', 'html', 'react', 'dart', 'svg'];
   const customCfg = {
     ...DEFAULT_CONFIG,
     dotPrimary: '#244A73',
@@ -155,6 +155,12 @@ test('all 5 export formats generate parameter-synced source code', () => {
       assert.match(combined, /export function TopographicRipple/);
       assert.match(combined, /#244A73/);
       assert.match(combined, /useRef/);
+    } else if (fmt === 'dart') {
+      assert.match(combined, /extends StatefulWidget/);
+      assert.match(combined, /extends CustomPainter/);
+      assert.match(combined, /0xFF244A73/);
+      assert.match(combined, /7777/);
+      assert.match(combined, /0\.75/);
     } else if (fmt === 'svg') {
       assert.match(combined, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
       assert.match(combined, /#244A73/);
@@ -602,6 +608,22 @@ test('qualityCap presets scale monotonically and unlock finer detail on dense de
   assert.ok(highPts.length <= QUALITY_CAP_LIMITS.high);
   assert.ok(lowPts.length < balPts.length, `Expected low < balanced (${lowPts.length} vs ${balPts.length})`);
   assert.ok(balPts.length < highPts.length, `Expected balanced < high (${balPts.length} vs ${highPts.length})`);
+});
+
+test('Dart exporter generates valid Flutter CustomPainter code for Braille and inverted mirror configs', () => {
+  const activeBraille = { id: BRAILLE_DESIGNS[0].id, text: BRAILLE_DESIGNS[0].text };
+  const [dartFile] = generateExportFiles(
+    'dart',
+    { ...DEFAULT_CONFIG, invert: true, mirrorSide: 'bottom', mirrorOpacity: 0.72 },
+    null,
+    activeBraille
+  );
+  assert.equal(dartFile.language, 'dart');
+  assert.match(dartFile.filename, /\.dart$/);
+  assert.match(dartFile.code, /_decodeFromBraille/);
+  assert.match(dartFile.code, /mirrorSide = 'bottom'/);
+  assert.match(dartFile.code, /invert = true/);
+  assert.match(dartFile.code, /CustomPainter/);
 });
 
 

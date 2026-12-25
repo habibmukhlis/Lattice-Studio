@@ -331,13 +331,20 @@ export default function App() {
     <div className="h-[100dvh] w-full flex flex-col bg-[#F6F7F4] text-[#19201B] overflow-hidden">
       {/* Strict 3-zone Top Bar Contract */}
       <header className="h-12 sm:h-14 shrink-0 px-3.5 sm:px-5 lg:px-6 bg-white border-b border-[#DFE4DC] flex items-center justify-between gap-3 sm:gap-8">
-        {/* Zone 1: Single text wordmark */}
+        {/* Zone 1: Brand mark + single text wordmark */}
         <button
           type="button"
           onClick={() => setView('studio')}
-          className="text-[15px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#19201B] whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 text-[15px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#19201B] whitespace-nowrap shrink-0 cursor-pointer"
         >
-          Lattice Studio
+          <img
+            src="/logo.svg"
+            alt=""
+            width={26}
+            height={26}
+            className="w-6 h-6 sm:w-[26px] sm:h-[26px] rounded-[6px] shrink-0"
+          />
+          <span>Lattice Studio</span>
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
