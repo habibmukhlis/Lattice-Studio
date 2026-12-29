@@ -1,11 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lattice_studio/main.dart';
 import 'package:lattice_studio/widgets/braille_dot_canvas.dart';
+import 'package:lattice_studio/widgets/draw_studio_view.dart';
 import 'package:lattice_studio/widgets/procedural_canvas.dart';
 
 void main() {
   testWidgets(
-    'LatticeStudioApp switches presets, Braille designs, and style controls',
+    'LatticeStudioApp switches presets, Braille designs, Draw, and Export',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LatticeStudioApp());
       await tester.pump(const Duration(milliseconds: 50));
@@ -15,6 +16,7 @@ void main() {
       expect(find.text('Lattice Studio'), findsOneWidget);
       expect(find.text('Procedural'), findsOneWidget);
       expect(find.text('Braille'), findsOneWidget);
+      expect(find.text('Draw'), findsOneWidget);
       expect(find.text('Invert'), findsOneWidget);
       expect(find.text('Style'), findsOneWidget);
       expect(find.text('Density'), findsOneWidget);
@@ -61,6 +63,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.byType(BrailleDotCanvas), findsOneWidget);
+
+      // Switch to Draw studio
+      await tester.tap(find.text('Draw'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(DrawStudioView), findsOneWidget);
+      expect(find.text('Apply to Stage'), findsOneWidget);
 
       // Switch back to Procedural
       await tester.tap(find.text('Procedural'));

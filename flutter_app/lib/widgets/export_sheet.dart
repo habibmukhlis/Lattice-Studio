@@ -12,6 +12,7 @@ Future<void> showExportSheet(
   BuildContext context, {
   required ArtConfig config,
   BrailleDesign? activeBraille,
+  CustomFieldData? customField,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -20,6 +21,7 @@ Future<void> showExportSheet(
     builder: (context) => _ExportSheetContent(
       config: config,
       activeBraille: activeBraille,
+      customField: customField,
     ),
   );
 }
@@ -28,10 +30,12 @@ class _ExportSheetContent extends StatefulWidget {
   const _ExportSheetContent({
     required this.config,
     this.activeBraille,
+    this.customField,
   });
 
   final ArtConfig config;
   final BrailleDesign? activeBraille;
+  final CustomFieldData? customField;
 
   @override
   State<_ExportSheetContent> createState() => _ExportSheetContentState();
@@ -50,6 +54,7 @@ class _ExportSheetContentState extends State<_ExportSheetContent> {
     _files = generateExportFiles(
       _format,
       widget.config,
+      customField: widget.customField,
       activeBraille: widget.activeBraille,
     );
   }
@@ -63,6 +68,7 @@ class _ExportSheetContentState extends State<_ExportSheetContent> {
       _files = generateExportFiles(
         _format,
         widget.config,
+        customField: widget.customField,
         activeBraille: widget.activeBraille,
       );
     });

@@ -4,6 +4,7 @@ import 'engine/braille_library.dart';
 import 'engine/particles.dart';
 import 'engine/types.dart';
 import 'widgets/braille_dot_canvas.dart';
+import 'widgets/draw_studio_view.dart';
 import 'widgets/export_sheet.dart';
 import 'widgets/procedural_canvas.dart';
 
@@ -31,7 +32,7 @@ class LatticeStudioApp extends StatelessWidget {
   }
 }
 
-enum _CollectionMode { procedural, braille }
+enum _CollectionMode { procedural, braille, draw }
 
 class LatticeStudioHome extends StatefulWidget {
   const LatticeStudioHome({super.key});
@@ -44,6 +45,7 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
   ArtConfig _config = kDefaultConfig;
   _CollectionMode _mode = _CollectionMode.procedural;
   BrailleDesign _activeBrailleDesign = kBrailleDesigns.first;
+  CustomFieldData? _customField;
   bool _showStylePanel = false;
 
   Color _parseColor(String hex) {
@@ -54,6 +56,7 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
   void _selectProceduralPreset(PresetId preset) {
     setState(() {
       _mode = _CollectionMode.procedural;
+      _customField = null;
       _config = _config.copyWith(preset: preset);
     });
   }
@@ -62,6 +65,13 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
     setState(() {
       _mode = _CollectionMode.braille;
       _activeBrailleDesign = design;
+    });
+  }
+
+  void _applyCustomSketch(CustomFieldData field) {
+    setState(() {
+      _customField = field;
+      _mode = _CollectionMode.procedural;
     });
   }
 
@@ -79,9 +89,11 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
   void _setMode(_CollectionMode mode) {
     if (mode == _mode) return;
     if (mode == _CollectionMode.procedural) {
-      _selectProceduralPreset(_config.preset);
-    } else {
+      setState(() => _mode = _CollectionMode.procedural);
+    } else if (mode == _CollectionMode.braille) {
       _selectBrailleDesign(_activeBrailleDesign);
+    } else {
+      setState(() => _mode = _CollectionMode.draw);
     }
   }
 
@@ -100,6 +112,7 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
               config: _config,
               mode: _mode,
               activeBrailleId: _activeBrailleDesign.id,
+              hasCustomField: _customField != null,
               inkColor: inkColor,
               showStylePanel: _showStylePanel,
               onSetMode: _setMode,
@@ -119,15 +132,27 @@ class _LatticeStudioHomeState extends State<LatticeStudioHome> {
                 activeBraille: _mode == _CollectionMode.braille
                     ? _activeBrailleDesign
                     : null,
+                customField: _mode == _CollectionMode.braille
+                    ? null
+                    : _customField,
               ),
             ),
             Expanded(
-              child: _mode == _CollectionMode.braille
-                  ? BrailleDotCanvas(
-                      design: _activeBrailleDesign,
-                      config: _config,
-                    )
-                  : ProceduralCanvas(config: _config),
+              child: switch (_mode) {
+                _CollectionMode.braille => BrailleDotCanvas(
+                  design: _activeBrailleDesign,
+                  config: _config,
+                ),
+                _CollectionMode.draw => DrawStudioView(
+                  config: _config,
+                  hasAppliedSketch: _customField != null,
+                  onApplyField: _applyCustomSketch,
+                ),
+                _CollectionMode.procedural => ProceduralCanvas(
+                  config: _config,
+                  customField: _customField,
+                ),
+              },
             ),
             if (_showStylePanel)
               _StyleCustomizationPanel(
@@ -155,6 +180,7 @@ class _TopPresetBar extends StatelessWidget {
     required this.config,
     required this.mode,
     required this.activeBrailleId,
+    required this.hasCustomField,
     required this.inkColor,
     required this.showStylePanel,
     required this.onSetMode,
@@ -169,6 +195,7 @@ class _TopPresetBar extends StatelessWidget {
   final ArtConfig config;
   final _CollectionMode mode;
   final String? activeBrailleId;
+  final bool hasCustomField;
   final Color inkColor;
   final bool showStylePanel;
   final ValueChanged<_CollectionMode> onSetMode;
@@ -245,6 +272,12 @@ class _TopPresetBar extends StatelessWidget {
                 selected: mode == _CollectionMode.braille,
                 onSelected: (_) => onSetMode(_CollectionMode.braille),
               ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('Draw'),
+                selected: mode == _CollectionMode.draw,
+                onSelected: (_) => onSetMode(_CollectionMode.draw),
+              ),
               const SizedBox(width: 10),
               Container(
                 width: 1,
@@ -257,16 +290,28 @@ class _TopPresetBar extends StatelessWidget {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
-                      if (mode == _CollectionMode.procedural)
+                      if (mode == _CollectionMode.procedural) ...[
+                        if (hasCustomField) ...[
+                          Chip(
+                            label: const Text('Custom Sketch'),
+                            avatar: Icon(
+                              Icons.brush_rounded,
+                              size: 14,
+                              color: inkColor,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         for (final preset in kArtPresets) ...[
                           ChoiceChip(
                             label: Text(preset.name),
-                            selected: config.preset == preset.id,
+                            selected:
+                                !hasCustomField && config.preset == preset.id,
                             onSelected: (_) => onSelectPreset(preset.id),
                           ),
                           const SizedBox(width: 6),
-                        ]
-                      else
+                        ],
+                      ] else if (mode == _CollectionMode.braille)
                         for (final design in kBrailleDesigns) ...[
                           ChoiceChip(
                             label: Text(design.name),
@@ -274,7 +319,13 @@ class _TopPresetBar extends StatelessWidget {
                             onSelected: (_) => onSelectBraille(design),
                           ),
                           const SizedBox(width: 6),
-                        ],
+                        ]
+                      else
+                        Text(
+                          'Freehand Sketch Studio',
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: inkColor.withValues(alpha: 0.7)),
+                        ),
                     ],
                   ),
                 ),
